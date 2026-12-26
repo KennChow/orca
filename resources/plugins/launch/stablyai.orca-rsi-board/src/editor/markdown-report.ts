@@ -62,14 +62,15 @@ function appendAppendixMarkdown(lines: string[], board: BoardData): void {
   }
 }
 
-export function buildBoardMarkdownReport(board: BoardData): string {
+export function buildBoardMarkdownReport(board: BoardData, trackName = 'main'): string {
   const analytics = computeBoardAnalytics(board)
   const pm = board.mainline?.primaryMetric
   const lines: string[] = []
+  const cardId = board.scenario?.experimentCard?.id
 
   lines.push(`# ${board.project || '调优实验摘要'}`, '')
   lines.push(
-    `- **快照信息**：rev=${board.revision ?? 0} · 最近业务更新 ${analytics.lastBusinessAt || '--'}${analytics.lastAuditAt ? ` · 最近巡检 ${analytics.lastAuditAt}` : ''}`
+    `- **实验与轨道**：${cardId ? `${cardId} · ` : ''}轨道 \`${trackName}\` · rev=${board.revision ?? 0} · 最近业务更新 ${analytics.lastBusinessAt || '--'}${analytics.lastAuditAt ? ` · 最近巡检 ${analytics.lastAuditAt}` : ''}`
   )
   if (board.scenario?.hardware) {
     lines.push(`- **运行环境**：${board.scenario.hardware}`)

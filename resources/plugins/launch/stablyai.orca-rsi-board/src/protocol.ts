@@ -171,6 +171,7 @@ export type BoardExperiment = {
   id: string
   proposalId?: string | null
   track?: string
+  parentVersion?: string | null
   kind: string
   jobId?: string | null
   evidenceJobId?: string | null
@@ -339,6 +340,8 @@ export type BoardNpuQueueSnapshot = {
   cards: BoardNpuCardSlot[]
   activeJobs: BoardNpuQueueJob[]
   recentJobs: BoardNpuQueueJob[]
+  listRecognized?: boolean
+  listIncomplete?: boolean
   error: string | null
   recoveryCommand: string | null
 }
@@ -349,6 +352,7 @@ export type BoardNpuQueueQuery = {
   queueTool?: string | null
   envName?: string | null
   cardPath?: string | null
+  fromEditor?: boolean
   force?: boolean
 }
 

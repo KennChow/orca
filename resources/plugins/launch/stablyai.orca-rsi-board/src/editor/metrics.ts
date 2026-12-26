@@ -1,8 +1,9 @@
 // Pure board analytics & local Markdown summary generator for the wide-screen board.
 // Zero hardcoded task metrics, zero network access, zero eval.
-import { getJobStateLabel } from '../labels'
 import type { BoardData, BoardMetricSlot, BoardTimelineItem } from '../protocol'
+import { buildInsight, type BoardInsight } from './insight'
 
+export type { BoardInsight } from './insight'
 export { buildBoardMarkdownReport } from './markdown-report'
 
 export type PhaseBreakdown = {
@@ -12,12 +13,6 @@ export type PhaseBreakdown = {
   reviewPct: number
   hasData: boolean
   isEstimated: boolean
-}
-
-export type BoardInsight = {
-  level: 'danger' | 'warn' | 'info'
-  title: string
-  message: string
 }
 
 export type BoardAnalytics = {
@@ -38,6 +33,7 @@ export type BoardAnalytics = {
   validExperiments: number
   invalidExperiments: number
   failedExperiments: number
+  cancelledExperiments: number
   pendingExperiments: number
   totalExperiments: number
   adoptedVersionCount: number
@@ -256,94 +252,6 @@ function computePhaseBreakdown(timeline: BoardTimelineItem[]): PhaseBreakdown {
   }
 }
 
-function buildInsight(
-  board: BoardData,
-  params: {
-    unlockCandidateIds: string[]
-    pendingDormantReviewIds: string[]
-    npuQueueSharePct: number | null
-    npuQueueMs: number
-    npuRunMs: number
-    totalNpuMs: number
-    unresolvedUnrecordedCount: number
-    validExperiments: number
-    invalidExperiments: number
-    failedExperiments: number
-    hasBaseline: boolean
-  }
-): BoardInsight {
-  const activeState = board.activeJob?.state ?? 'idle'
-  if (activeState === 'blocked') {
-    return {
-      level: 'danger',
-      title: '阻塞告警',
-      message: `作业 ${board.activeJob?.experimentId || board.activeJob?.jobId || '当前作业'} 处于阻塞（blocked）状态，请停止继续提交并人工核查服务器 NPU 队列。`
-    }
-  }
-  if (!params.hasBaseline && params.validExperiments === 0) {
-    const queuedProps = (board.proposals ?? []).filter((p) => p.status === 'queued').map((p) => p.id)
-    const waitingText =
-      queuedProps.length > 0
-        ? `待实施提案 ${queuedProps.join('、')} 需在确立隔离基线并完成初审后执行。`
-        : '请先确认独立代码目录并完成 V0 基线冷启动测量。'
-    return {
-      level: 'warn',
-      title: '待确认基线测量',
-      message: `尚未确立 V0 基线，已提交作业 0 次。${waitingText}`
-    }
-  }
-  if (params.unlockCandidateIds.length > 0) {
-    return {
-      level: 'warn',
-      title: '可重新评估',
-      message: `已挂起提案 ${params.unlockCandidateIds.join('、')} 满足恢复条件（★ 可重测），建议由 Coordinator 组织评估是否重新启用并复测。`
-    }
-  }
-  if (params.pendingDormantReviewIds.length > 0) {
-    return {
-      level: 'warn',
-      title: '待重新评估',
-      message: `主线已更新至 ${board.mainline?.version || 'V0'}，已挂起提案 ${params.pendingDormantReviewIds.join('、')} 尚未按当前主线复查恢复条件，待 Auditor 巡检评估。`
-    }
-  }
-  if (activeState === 'queued' || (params.npuQueueSharePct !== null && params.npuQueueSharePct >= 40)) {
-    const parts: string[] = []
-    if (params.npuQueueSharePct !== null) {
-      parts.push(
-        `NPU 排队占实测总耗时 ${params.npuQueueSharePct}%（排队 ${formatDurationMs(params.npuQueueMs)} / 运行 ${formatDurationMs(params.npuRunMs)}）`
-      )
-    }
-    if (activeState === 'queued' || activeState === 'running') {
-      parts.push(`当前活跃作业 ${board.activeJob?.experimentId || ''}（${getJobStateLabel(activeState)}）`)
-    }
-    if (params.unresolvedUnrecordedCount > 0) {
-      parts.push(`另有 ${params.unresolvedUnrecordedCount} 条未入账结论待补充`)
-    }
-    return {
-      level: 'warn',
-      title: '瓶颈提示',
-      message: `${parts.join('；')}。等待排队期间可先做 CPU 侧源码分析与候选准备。`
-    }
-  }
-  if (params.unresolvedUnrecordedCount > 0) {
-    return {
-      level: 'warn',
-      title: '待补记录',
-      message: `有 ${params.unresolvedUnrecordedCount} 条群内提到的结论尚未写入账本，请在提案页点击“未入账结论”补充编号与依据。`
-    }
-  }
-  const npuSummary =
-    params.totalNpuMs > 0
-      ? `NPU 运行 ${formatDurationMs(params.npuRunMs)} / 排队 ${formatDurationMs(params.npuQueueMs)}（排队占比 ${params.npuQueueSharePct ?? 0}%）`
-      : '尚无 NPU 运行耗时记录'
-  const failSuffix = params.failedExperiments > 0 ? `，启动失败 ${params.failedExperiments} 次` : ''
-  return {
-    level: 'info',
-    title: '实验进展正常',
-    message: `主线位于 ${board.mainline?.version || 'V0'}，校验通过 ${params.validExperiments} 次（无效 ${params.invalidExperiments} 次${failSuffix}），${npuSummary}。`
-  }
-}
-
 function computeBusinessSpan(board: BoardData, timeline: BoardTimelineItem[]): {
   wallElapsedMs: number
   effectiveMaxTs: number
@@ -390,18 +298,18 @@ function countExperimentOutcomes(experiments: NonNullable<BoardData['experiments
   validExperiments: number
   invalidExperiments: number
   failedExperiments: number
+  cancelledExperiments: number
   pendingExperiments: number
 } {
   const validExperiments = experiments.filter((e) => e.verdicts?.search_valid).length
   const invalidExperiments = experiments.filter((e) => e.verdicts && !e.verdicts.search_valid).length
-  const failedExperiments = experiments.filter(
-    (e) => !e.verdicts && (e.status === 'failed' || e.status === 'cancelled')
-  ).length
+  const failedExperiments = experiments.filter((e) => !e.verdicts && e.status === 'failed').length
+  const cancelledExperiments = experiments.filter((e) => !e.verdicts && e.status === 'cancelled').length
   const pendingExperiments = Math.max(
     0,
-    experiments.length - validExperiments - invalidExperiments - failedExperiments
+    experiments.length - validExperiments - invalidExperiments - failedExperiments - cancelledExperiments
   )
-  return { validExperiments, invalidExperiments, failedExperiments, pendingExperiments }
+  return { validExperiments, invalidExperiments, failedExperiments, cancelledExperiments, pendingExperiments }
 }
 
 export function computeBoardAnalytics(board: BoardData): BoardAnalytics {
@@ -427,7 +335,7 @@ export function computeBoardAnalytics(board: BoardData): BoardAnalytics {
     }
   }
 
-  const { validExperiments, invalidExperiments, failedExperiments, pendingExperiments } =
+  const { validExperiments, invalidExperiments, failedExperiments, cancelledExperiments, pendingExperiments } =
     countExperimentOutcomes(experiments)
   const unlockCandidateIds = proposals
     .filter((p) => p.status === 'dormant' && p.unlockCandidate)
@@ -452,6 +360,7 @@ export function computeBoardAnalytics(board: BoardData): BoardAnalytics {
     validExperiments,
     invalidExperiments,
     failedExperiments,
+    cancelledExperiments,
     hasBaseline: history.length > 0 && typeof board.mainline?.primaryMetric?.value === 'number'
   })
 
@@ -473,6 +382,7 @@ export function computeBoardAnalytics(board: BoardData): BoardAnalytics {
     validExperiments,
     invalidExperiments,
     failedExperiments,
+    cancelledExperiments,
     pendingExperiments,
     totalExperiments: experiments.length,
     adoptedVersionCount,

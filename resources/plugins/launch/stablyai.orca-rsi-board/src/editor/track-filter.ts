@@ -3,6 +3,7 @@ import type {
   BoardData,
   BoardKnowledgeStat,
   BoardNpuQueueQuery,
+  BoardNpuQueueSnapshot,
   BoardProposal
 } from '../protocol'
 
@@ -12,7 +13,28 @@ export function buildQueueQuery(board: BoardData): BoardNpuQueueQuery {
     sshUser: board.scenario?.envServer?.sshUser ?? null,
     queueTool: board.scenario?.envServer?.queueTool ?? null,
     envName: board.scenario?.experimentCard?.env ?? null,
-    cardPath: board.scenario?.experimentCard?.path ?? null
+    cardPath: board.scenario?.experimentCard?.path ?? null,
+    fromEditor: true
+  }
+}
+
+export function makeQueueErrorSnapshot(query: BoardNpuQueueQuery, err: unknown): BoardNpuQueueSnapshot {
+  return {
+    ok: false,
+    configured: true,
+    sshTarget: query.sshTarget ?? null,
+    sshUser: query.sshUser ?? null,
+    queueTool: query.queueTool ?? 'qrun-next',
+    fetchedAt: new Date().toISOString(),
+    activeCount: 0,
+    queuedCount: 0,
+    blockedCount: 0,
+    totalCount: 0,
+    cards: [],
+    activeJobs: [],
+    recentJobs: [],
+    error: err instanceof Error ? err.message : '无法调用插件 Worker 获取服务器队列',
+    recoveryCommand: query.sshTarget ? `ssh -MNf ${query.sshTarget}` : null
   }
 }
 

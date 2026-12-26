@@ -183,11 +183,11 @@ export const BOARD_EDITOR_CSS = `
     font-family: var(--orca-font-mono, ui-monospace, monospace);
     border: 1px solid var(--orca-border, #2f3540);
   }
-  .npu-slot.free { background: rgba(16, 185, 129, 0.14); border-color: rgba(16, 185, 129, 0.45); color: #10b981; }
-  .npu-slot.busy { background: rgba(217, 119, 6, 0.14); border-color: rgba(217, 119, 6, 0.45); color: #d97706; }
-  .npu-slot.blocked { background: rgba(239, 68, 68, 0.16); border-color: rgba(239, 68, 68, 0.55); color: #ef4444; }
+  .npu-slot.free { background: rgba(16, 185, 129, 0.14); border-color: rgba(5, 150, 105, 0.48); color: #059669; }
+  .npu-slot.busy { background: rgba(217, 119, 6, 0.14); border-color: rgba(180, 83, 9, 0.48); color: #b45309; }
+  .npu-slot.blocked { background: rgba(239, 68, 68, 0.16); border-color: rgba(220, 38, 38, 0.55); color: #dc2626; }
   .npu-slot.unknown { background: rgba(139, 147, 161, 0.14); color: var(--orca-muted-foreground, #8b93a1); }
-  .err { color: #ef4444; padding: 14px; font-family: monospace; white-space: pre-wrap; }
+  .err { color: #dc2626; padding: 14px; font-family: monospace; white-space: pre-wrap; }
 `
 
 export function el<K extends keyof HTMLElementTagNameMap>(

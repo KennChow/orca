@@ -124,14 +124,14 @@ export function renderNpuQueueCard(options: {
     if (totalCards > 0) {
       const freeBadge = el('span', 'badge', `空闲卡 ${freeCards}/${totalCards}`)
       freeBadge.style.background =
-        freeCards > 0 ? 'rgba(52,211,153,0.16)' : 'rgba(251,191,36,0.18)'
-      freeBadge.style.color = freeCards > 0 ? '#34d399' : '#fbbf24'
+        freeCards > 0 ? 'rgba(16,185,129,0.16)' : 'rgba(217,119,6,0.18)'
+      freeBadge.style.color = freeCards > 0 ? '#059669' : '#b45309'
       left.append(freeBadge)
     }
     const activeBadge = el('span', 'badge', `运行中 ${snapshot.activeCount}`)
-    activeBadge.style.cssText = 'background:rgba(245,158,11,0.18);color:#f59e0b'
+    activeBadge.style.cssText = 'background:rgba(217,119,6,0.16);color:#b45309'
     const queueBadge = el('span', 'badge', `排队中 ${snapshot.queuedCount}`)
-    queueBadge.style.cssText = 'background:rgba(56,189,248,0.18);color:#38bdf8'
+    queueBadge.style.cssText = 'background:rgba(2,132,199,0.16);color:#0284c7'
     left.append(activeBadge, queueBadge)
     if (snapshot.blockedCount > 0) {
       const blk = el('span', 'badge', `阻塞 ${snapshot.blockedCount}`)
@@ -204,8 +204,23 @@ export function renderNpuQueueCard(options: {
 
   if (snapshot.activeJobs.length > 0) {
     card.append(renderJobTable('当前活跃 / 排队作业', snapshot.activeJobs, experimentJobIds))
+  } else if (
+    snapshot.listIncomplete ||
+    snapshot.listRecognized === false ||
+    snapshot.activeCount > 0 ||
+    snapshot.queuedCount > 0 ||
+    snapshot.blockedCount > 0 ||
+    snapshot.cards.some((c) => c.state === 'busy' || c.state === 'blocked')
+  ) {
+    const warn = el('div', 'insight warn')
+    warn.style.marginTop = '4px'
+    warn.append(
+      el('b', undefined, '队列明细暂不可用：'),
+      document.createTextNode('设备或汇总显示存在活跃/排队任务，但未获取到对应作业明细，请点击「刷新队列」复核。')
+    )
+    card.append(warn)
   } else {
-    card.append(el('div', 'muted', '当前无运行中或排队中的作业，可直接按单卡规则提交任务。'))
+    card.append(el('div', 'muted', '服务器当前无运行中或排队作业。'))
   }
 
   if (snapshot.recentJobs.length > 0) {

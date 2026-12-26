@@ -59,26 +59,42 @@ export function computeBandLayouts(
         : fallbackVersion
     grouped.get(parent)?.push({ prop: p, isRetestAttempt: false })
 
-    // Attach reactivation retest entries under later mainline versions where this proposal was tested again
-    const retestVersions = new Map<string, string[]>()
+    // Attach attempts run under later mainline versions, accurately distinguishing first attempt/failure from retest
+    const byLaterVer = new Map<string, { eids: string[]; hasFailureOnly: boolean; isFirstAttempt: boolean }>()
+    let seenAttemptCount = 0
     for (const eid of p.experiments ?? []) {
       const exp = expsById.get(eid)
-      const ms = parseMs(exp?.startedAt || exp?.finishedAt || exp?.updatedAt)
-      if (!exp || ms === null) {
+      if (!exp) {
         continue
       }
-      const ver = findActiveVersionAt(versions, ms)
+      const ms = parseMs(exp.startedAt || exp.finishedAt || exp.updatedAt)
+      const ver =
+        exp.parentVersion && versionSet.has(exp.parentVersion)
+          ? exp.parentVersion
+          : ms !== null
+            ? findActiveVersionAt(versions, ms)
+            : null
+      const isFirst = seenAttemptCount === 0
+      seenAttemptCount += 1
       if (ver && ver !== parent && ver !== p.adoptedVersion && versionSet.has(ver)) {
-        const list = retestVersions.get(ver) ?? []
-        list.push(exp.id)
-        retestVersions.set(ver, list)
+        const rec = byLaterVer.get(ver) ?? { eids: [], hasFailureOnly: true, isFirstAttempt: isFirst }
+        rec.eids.push(exp.id)
+        if (exp.status !== 'failed' && exp.status !== 'cancelled') {
+          rec.hasFailureOnly = false
+        }
+        byLaterVer.set(ver, rec)
       }
     }
-    for (const [ver, eids] of retestVersions.entries()) {
+    for (const [ver, info] of byLaterVer.entries()) {
+      const actionTag = info.hasFailureOnly
+        ? '执行失败'
+        : info.isFirstAttempt
+          ? '首次自测'
+          : '再次尝试'
       grouped.get(ver)?.push({
         prop: p,
         isRetestAttempt: true,
-        retestLabel: `在 ${ver} 重测（${eids.join('/')}）`
+        retestLabel: `在 ${ver} ${actionTag}（${info.eids.join('/')}）`
       })
     }
   }
