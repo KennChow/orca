@@ -19,11 +19,12 @@ function renderStatusBadge(job: BoardNpuQueueJob): HTMLElement {
   const colorMap: Record<BoardNpuQueueJob['status'], [string, string]> = {
     running: ['rgba(56,189,248,0.18)', '#38bdf8'],
     queued: ['rgba(251,191,36,0.18)', '#fbbf24'],
+    stopping: ['rgba(251,146,60,0.2)', '#ea580c'],
     blocked: ['rgba(248,113,113,0.22)', '#f87171'],
     finished: ['rgba(52,211,153,0.16)', '#34d399'],
     failed: ['rgba(248,113,113,0.18)', '#f87171'],
     cancelled: ['rgba(148,163,184,0.16)', '#94a3b8'],
-    unknown: ['rgba(148,163,184,0.14)', '#94a3b8']
+    unknown: ['rgba(217,119,6,0.16)', '#b45309']
   }
   const [bg, fg] = colorMap[job.status] || colorMap.unknown
   const badge = el('span', 'badge', getJobStateLabel(job.status))
@@ -87,6 +88,26 @@ function renderJobTable(
   table.append(tbody)
   wrap.append(table)
   return wrap
+}
+
+function renderCardSlotsStrip(cards: BoardNpuQueueSnapshot['cards']): HTMLElement {
+  if (cards.length === 0) {
+    return el('div', 'sub', '设备卡槽明细暂不可用（仅获取到作业列表）。')
+  }
+  const slotMeta: Record<string, [string, string]> = {
+    available: ['free', '空闲'],
+    blocked: ['blocked', '阻塞'],
+    busy: ['busy', '占用']
+  }
+  const strip = el('div', 'npu-cards')
+  for (const c of cards) {
+    const [cls, stateLabel] = slotMeta[c.state] ?? ['unknown', '未知']
+    const label = `卡 ${c.id} ${stateLabel}${c.user ? ` · ${c.user}` : ''}`
+    const pill = el('span', `npu-slot ${cls}`, label)
+    pill.title = `NPU 卡 ${c.id} · 状态 ${c.rawState}${c.jobId ? ` · 作业 ${c.jobId}` : ''}`
+    strip.append(pill)
+  }
+  return strip
 }
 
 export function renderNpuQueueCard(options: {
@@ -173,37 +194,24 @@ export function renderNpuQueueCard(options: {
     return card
   }
 
-  if (snapshot.cards.length > 0) {
-    const strip = el('div', 'npu-cards')
-    for (const c of snapshot.cards) {
-      const cls =
-        c.state === 'available'
-          ? 'free'
-          : c.state === 'blocked'
-            ? 'blocked'
-            : c.state === 'busy'
-              ? 'busy'
-              : 'unknown'
-      const stateLabel =
-        c.state === 'available'
-          ? '空闲'
-          : c.state === 'blocked'
-            ? '阻塞'
-            : c.state === 'busy'
-              ? '占用'
-              : '未知'
-      const label = `卡 ${c.id} ${stateLabel}${c.user ? ` · ${c.user}` : ''}`
-      const pill = el('span', `npu-slot ${cls}`, label)
-      pill.title = `NPU 卡 ${c.id} · 状态 ${c.rawState}${c.jobId ? ` · 作业 ${c.jobId}` : ''}`
-      strip.append(pill)
-    }
-    card.append(strip)
-  } else {
-    card.append(el('div', 'sub', '设备卡槽明细暂不可用（仅获取到作业列表）。'))
-  }
+  card.append(renderCardSlotsStrip(snapshot.cards))
 
   if (snapshot.activeJobs.length > 0) {
     card.append(renderJobTable('当前活跃 / 排队作业', snapshot.activeJobs, experimentJobIds))
+    if (snapshot.listIncomplete || snapshot.hasUnknownStatus) {
+      const expected = snapshot.expectedActiveCount ?? snapshot.activeCount + snapshot.queuedCount + snapshot.blockedCount
+      const warn = el('div', 'insight warn')
+      warn.style.marginTop = '6px'
+      const detail =
+        expected > snapshot.activeJobs.length
+          ? `汇总显示 ${expected} 条活跃/排队任务，当前已显示 ${snapshot.activeJobs.length}/${expected} 条`
+          : '队列明细含未识别状态'
+      warn.append(
+        el('b', undefined, '队列状态待核实：'),
+        document.createTextNode(`${detail}，请点击「刷新队列」复核。`)
+      )
+      card.append(warn)
+    }
   } else if (
     snapshot.listIncomplete ||
     snapshot.listRecognized === false ||
@@ -215,8 +223,8 @@ export function renderNpuQueueCard(options: {
     const warn = el('div', 'insight warn')
     warn.style.marginTop = '4px'
     warn.append(
-      el('b', undefined, '队列明细暂不可用：'),
-      document.createTextNode('设备或汇总显示存在活跃/排队任务，但未获取到对应作业明细，请点击「刷新队列」复核。')
+      el('b', undefined, '队列状态待核实：'),
+      document.createTextNode('未获取到完整作业明细或明确空闲汇总，请点击「刷新队列」复核。')
     )
     card.append(warn)
   } else {

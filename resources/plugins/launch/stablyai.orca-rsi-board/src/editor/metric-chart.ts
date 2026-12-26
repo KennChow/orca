@@ -269,6 +269,16 @@ function renderMainlineSeries(
     }
     svg.append(grp)
   })
+
+  // Register horizontal mainline step segments as soft clearance zones so candidate/retest labels stay cleanly away from the blue line
+  for (let i = 0; i < mainlinePts.length; i += 1) {
+    const py = g.yOf(mainlinePts[i].ev.h.primaryValue)
+    const segX1 = mainlinePts[i].x
+    const segX2 = i + 1 < mainlinePts.length ? mainlinePts[i + 1].x : g.innerR
+    if (segX2 > segX1) {
+      placedLabels.push({ x1: segX1, y1: py - 5, x2: segX2, y2: py + 5 })
+    }
+  }
 }
 
 function renderExtraAndFailedSeries(

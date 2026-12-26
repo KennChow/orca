@@ -78,6 +78,9 @@ function normalizeJobStatus(raw: string): BoardNpuQueueJob['status'] {
   if (s === 'queued' || s === 'waiting' || s === 'pending' || s === '排队中') {
     return 'queued'
   }
+  if (s === 'stopping' || s === '停止中' || s === '正在停止') {
+    return 'stopping'
+  }
   if (s === 'blocked' || s === '阻塞') {
     return 'blocked'
   }
@@ -170,6 +173,9 @@ export function parseQrunListOutput(
   ownUser?: string | null
 ): {
   recognized: boolean
+  hasSummary: boolean
+  hasExplicitEmpty: boolean
+  hasUnknownStatus: boolean
   totalCount: number
   activeCount: number
   queuedCount: number
@@ -178,6 +184,9 @@ export function parseQrunListOutput(
   recentJobs: BoardNpuQueueJob[]
 } {
   let recognized = false
+  let hasSummary = false
+  let hasExplicitEmpty = false
+  let hasUnknownStatus = false
   let totalCount = 0
   let activeCount = 0
   let queuedCount = 0
@@ -192,11 +201,13 @@ export function parseQrunListOutput(
     }
     if (/^(?:no jobs|empty queue|暂无作业|当前无作业)/i.test(line)) {
       recognized = true
+      hasExplicitEmpty = true
       continue
     }
     const summary = parseQrunSummaryLine(line)
     if (summary) {
       recognized = true
+      hasSummary = true
       totalCount = summary.total
       activeCount = summary.active
       queuedCount = summary.queued
@@ -215,7 +226,16 @@ export function parseQrunListOutput(
     if (job.status === 'blocked') {
       blockedCount += 1
     }
-    if (job.status === 'running' || job.status === 'queued' || job.status === 'blocked') {
+    if (job.status === 'unknown') {
+      hasUnknownStatus = true
+    }
+    if (
+      job.status === 'running' ||
+      job.status === 'queued' ||
+      job.status === 'stopping' ||
+      job.status === 'blocked' ||
+      job.status === 'unknown'
+    ) {
       if (activeJobs.length < 12) {
         activeJobs.push(job)
       }
@@ -224,8 +244,8 @@ export function parseQrunListOutput(
     }
   }
 
-  // Keep running, queued, and blocked counts strictly mutually exclusive
-  const runningInList = activeJobs.filter((j) => j.status === 'running').length
+  // Keep running/stopping, queued, and blocked counts strictly mutually exclusive
+  const runningInList = activeJobs.filter((j) => j.status === 'running' || j.status === 'stopping').length
   const queuedInList = activeJobs.filter((j) => j.status === 'queued').length
   if (activeCount === 0 && runningInList > 0) {
     activeCount = runningInList
@@ -235,14 +255,25 @@ export function parseQrunListOutput(
   if (queuedCount === 0 && queuedInList > 0) {
     queuedCount = queuedInList
   }
-  return { recognized, totalCount, activeCount, queuedCount, blockedCount, activeJobs, recentJobs }
+  return {
+    recognized,
+    hasSummary,
+    hasExplicitEmpty,
+    hasUnknownStatus,
+    totalCount,
+    activeCount,
+    queuedCount,
+    blockedCount,
+    activeJobs,
+    recentJobs
+  }
 }
 
 export function enrichCardsWithJobs(cards: BoardNpuCardSlot[], activeJobs: BoardNpuQueueJob[]): BoardNpuCardSlot[] {
   const copy = cards.map((c) => ({ ...c }))
   const byId = new Map<number, BoardNpuCardSlot>(copy.map((c) => [c.id, c]))
   for (const job of activeJobs) {
-    if (job.status !== 'running' && job.status !== 'blocked') {
+    if (job.status !== 'running' && job.status !== 'stopping' && job.status !== 'blocked') {
       continue
     }
     for (const cardId of parseCardIds(job.cards)) {

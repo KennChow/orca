@@ -6,6 +6,7 @@ export type BandItem = {
   isRetestAttempt: boolean
   retestLabel?: string
   attemptTag?: string
+  attemptExpIds?: string
 }
 
 export type BandLayout = {
@@ -92,11 +93,13 @@ export function computeBandLayouts(
         : info.isFirstAttempt
           ? '首次自测'
           : '再次尝试'
+      const expIdStr = info.eids.join('/')
       grouped.get(ver)?.push({
         prop: p,
         isRetestAttempt: true,
         attemptTag: actionTag,
-        retestLabel: `在 ${ver} ${actionTag}（${info.eids.join('/')}）`
+        attemptExpIds: expIdStr,
+        retestLabel: `在 ${ver} ${actionTag}（${expIdStr}）`
       })
     }
   }

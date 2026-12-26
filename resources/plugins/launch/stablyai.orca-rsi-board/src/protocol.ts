@@ -314,7 +314,7 @@ export type BoardNpuCardSlot = {
 export type BoardNpuQueueJob = {
   jobId: string
   user: string
-  status: 'running' | 'queued' | 'blocked' | 'finished' | 'failed' | 'cancelled' | 'unknown'
+  status: 'running' | 'queued' | 'stopping' | 'blocked' | 'finished' | 'failed' | 'cancelled' | 'unknown'
   rawStatus: string
   cards: string
   elapsed: string
@@ -342,6 +342,8 @@ export type BoardNpuQueueSnapshot = {
   recentJobs: BoardNpuQueueJob[]
   listRecognized?: boolean
   listIncomplete?: boolean
+  expectedActiveCount?: number
+  hasUnknownStatus?: boolean
   error: string | null
   recoveryCommand: string | null
 }

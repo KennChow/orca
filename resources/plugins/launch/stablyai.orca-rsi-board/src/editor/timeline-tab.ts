@@ -2,7 +2,7 @@
 import { getJobStateLabel } from '../labels'
 import type { BoardData, BoardNpuQueueSnapshot } from '../protocol'
 import { buildEvolutionTreeSvg, buildMetricChartSvg, buildTimelineSvg } from './charts'
-import { computeBoardAnalytics, type BoardAnalytics } from './metrics'
+import { computeBoardAnalytics, formatExperimentBreakdown, type BoardAnalytics } from './metrics'
 import { renderNpuQueueCard } from './npu-queue-card'
 import { el, fmtVal } from './styles'
 
@@ -78,17 +78,7 @@ function renderKpiStrip(board: BoardData, analytics: BoardAnalytics): HTMLElemen
   )
 
   const jobLabel = getJobStateLabel(board.activeJob?.state ?? 'idle')
-  const expBreakdown = [
-    `共 ${analytics.totalExperiments} 次`,
-    `通过 ${analytics.validExperiments}`,
-    analytics.failedExperiments > 0 ? `失败 ${analytics.failedExperiments}` : null,
-    analytics.cancelledExperiments > 0 ? `取消 ${analytics.cancelledExperiments}` : null,
-    analytics.invalidExperiments > 0 ? `无效 ${analytics.invalidExperiments}` : null,
-    analytics.pendingExperiments > 0 ? `待验 ${analytics.pendingExperiments}` : null,
-    jobLabel
-  ]
-    .filter(Boolean)
-    .join(' · ')
+  const expBreakdown = `${formatExperimentBreakdown(analytics)} · ${jobLabel}`
   const npuHead =
     analytics.npuRunMs > 0
       ? `运行 ${analytics.npuRunText} / 排队 ${analytics.npuQueueText}`

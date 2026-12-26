@@ -212,9 +212,17 @@ export async function fetchNpuQueueSnapshot(
         recoveryCommand: `ssh ${target} "${tool} list"`
       })
     }
+    const expectedActiveCount = parsedList.activeCount + parsedList.queuedCount + parsedList.blockedCount
+    const headerOnlyWithoutSummary =
+      !parsedList.hasSummary &&
+      !parsedList.hasExplicitEmpty &&
+      parsedList.activeJobs.length === 0 &&
+      parsedList.recentJobs.length === 0
     const listIncomplete =
-      (parsedList.activeCount > 0 || parsedList.queuedCount > 0 || parsedList.blockedCount > 0 || busyOrBlockedCards > 0) &&
-      parsedList.activeJobs.length === 0
+      headerOnlyWithoutSummary ||
+      parsedList.hasUnknownStatus ||
+      expectedActiveCount > parsedList.activeJobs.length ||
+      (busyOrBlockedCards > 0 && parsedList.activeJobs.length === 0)
     return {
       ok: true,
       configured: true,
@@ -232,6 +240,8 @@ export async function fetchNpuQueueSnapshot(
       recentJobs: parsedList.recentJobs,
       listRecognized: true,
       listIncomplete,
+      expectedActiveCount,
+      hasUnknownStatus: parsedList.hasUnknownStatus,
       error: null,
       recoveryCommand: null
     }
