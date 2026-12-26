@@ -1,7 +1,7 @@
 // Single source of truth for natural Chinese display labels across all board surfaces.
 // Storage keeps stable English enum keys; UI and Markdown export always show Chinese labels,
 // preferring pack.yaml overrides (scenario.packConfig.statusLabels / rootCauseLabels) when present.
-import type { BoardData } from './protocol'
+import type { BoardData, BoardProposal } from './protocol'
 
 export type StatusStyleMeta = {
   label: string
@@ -52,90 +52,128 @@ export const STATUS_FILTER_KEYS = [
   'implementing',
   'testing',
   'reviewing',
-  'rework',
   'adopted',
   'dormant',
   'closed_rejected'
 ] as const
 
-const LANE_LABELS: Record<string, string> = {
+export const LANE_LABELS: Record<string, string> = {
   fast: '常规流程',
   slow: '重点评审'
 }
 
-const REVIEW_VERDICT_LABELS: Record<string, string> = {
+export const REVIEW_VERDICT_LABELS: Record<string, string> = {
   approve: '同意',
   concern: '存疑',
   reject: '反对'
 }
 
-const EXPERIMENT_KIND_LABELS: Record<string, string> = {
+export const EXPERIMENT_KIND_LABELS: Record<string, string> = {
   baseline: '基线',
-  candidate: '候选',
-  retest: '独立复测',
-  independent_retest: '独立复测'
+  candidate: '候选自测',
+  independent_retest: '独立复测',
+  diagnostic: '诊断'
 }
 
-const JOB_STATE_LABELS: Record<string, string> = {
+export const JOB_STATE_LABELS: Record<string, string> = {
   idle: '空闲',
+  submitting: '提交中',
   queued: '排队中',
+  waiting: '排队中',
+  pending: '排队中',
   running: '运行中',
+  stopping: '停止中',
   blocked: '阻塞',
-  finished: '已完成',
   completed: '已完成',
+  done: '已完成',
+  finished: '已完成',
+  verified: '已通过',
+  invalid: '校验未通过',
   failed: '失败',
   cancelled: '已取消',
-  canceled: '已取消'
+  canceled: '已取消',
+  unknown: '未知'
 }
 
-const MEMBER_STATE_LABELS: Record<string, string> = {
-  idle: '空闲',
-  working: '处理中',
-  waiting: '等待中',
-  blocked: '阻塞'
+export const TARGET_SOURCE_LABELS: Record<string, string> = {
+  settings: '插件设置覆写',
+  query: '页面指定',
+  board: '实验账本',
+  env_yaml: '环境档案 env.yaml',
+  none: '未配置'
 }
 
-export function getStatusMeta(status: string, board?: BoardData | null): StatusStyleMeta {
-  const custom = board?.scenario?.packConfig?.statusLabels?.[status]
-  const base = DEFAULT_STATUS_META[status]
-  if (base) {
-    return custom ? { ...base, label: custom } : base
+export function getStatusLabel(status?: string | null, board?: BoardData | null): string {
+  if (!status) {
+    return '--'
   }
-  return { label: custom || status, color: '#8b93a1', dashed: false }
+  const custom = board?.scenario?.packConfig?.statusLabels?.[status]
+  if (custom) {
+    return custom
+  }
+  return DEFAULT_STATUS_META[status]?.label ?? status
 }
 
-export function getStatusLabel(status: string, board?: BoardData | null): string {
-  return getStatusMeta(status, board).label
+export function getStatusMeta(status?: string | null, board?: BoardData | null): StatusStyleMeta {
+  const base = (status && DEFAULT_STATUS_META[status]) || {
+    label: status || '--',
+    color: '#94a3b8',
+    dashed: false
+  }
+  return { ...base, label: getStatusLabel(status, board) }
 }
 
-export function getRootCauseLabel(rootCause: string | null | undefined, board?: BoardData | null): string {
-  if (!rootCause) {return '--'}
+export function buildKanbanColumns(proposals: BoardProposal[], board?: BoardData | null): KanbanColumn[] {
+  const knownStatuses = new Set(KANBAN_COLUMNS.flatMap((c) => c.statuses))
+  const extraStatuses = [...new Set(proposals.map((p) => p.status).filter((s) => s && !knownStatuses.has(s)))]
+  if (extraStatuses.length === 0) {
+    return [...KANBAN_COLUMNS]
+  }
+  return [
+    ...KANBAN_COLUMNS,
+    ...extraStatuses.map((s) => ({
+      key: `custom-${s}`,
+      title: getStatusLabel(s, board),
+      statuses: [s]
+    }))
+  ]
+}
+
+export function getRootCauseLabel(rootCause?: string | null, board?: BoardData | null): string {
+  if (!rootCause) {
+    return '--'
+  }
   const custom = board?.scenario?.packConfig?.rootCauseLabels?.[rootCause]
-  if (custom) {return custom}
-  return DEFAULT_ROOT_CAUSE_LABELS[rootCause] || rootCause
+  if (custom) {
+    return custom
+  }
+  return DEFAULT_ROOT_CAUSE_LABELS[rootCause] ?? rootCause
 }
 
-export function getLaneLabel(lane: string | null | undefined): string {
-  if (!lane) {return ''}
-  return LANE_LABELS[lane] || lane
+export function getLaneLabel(lane?: string | null): string {
+  if (!lane) {
+    return ''
+  }
+  return LANE_LABELS[lane] ?? lane
 }
 
-export function getReviewVerdictLabel(verdict: string | null | undefined): string {
-  if (!verdict) {return '--'}
-  return REVIEW_VERDICT_LABELS[verdict] || verdict
+export function getReviewVerdictLabel(verdict?: string | null): string {
+  if (!verdict) {
+    return ''
+  }
+  return REVIEW_VERDICT_LABELS[verdict] ?? verdict
 }
 
-export function getExperimentKindLabel(kind: string | null | undefined): string {
-  if (!kind) {return '实验'}
-  return EXPERIMENT_KIND_LABELS[kind] || kind
+export function getExperimentKindLabel(kind?: string | null): string {
+  if (!kind) {
+    return '--'
+  }
+  return EXPERIMENT_KIND_LABELS[kind] ?? kind
 }
 
-export function getJobStateLabel(state: string | null | undefined): string {
-  if (!state) {return '空闲'}
-  return JOB_STATE_LABELS[state.toLowerCase()] || state
-}
-
-export function getMemberStateLabel(state: string | null | undefined): string {
-  if (!state) {return '空闲'}
-  return MEMBER_STATE_LABELS[state.toLowerCase()] || state
+export function getJobStateLabel(state?: string | null): string {
+  if (!state) {
+    return '空闲'
+  }
+  return JOB_STATE_LABELS[state.toLowerCase()] ?? state
 }

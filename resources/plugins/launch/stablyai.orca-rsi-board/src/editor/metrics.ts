@@ -1,7 +1,9 @@
 // Pure board analytics & local Markdown summary generator for the wide-screen board.
 // Zero hardcoded task metrics, zero network access, zero eval.
-import { getJobStateLabel, getRootCauseLabel, getStatusLabel } from '../labels'
+import { getJobStateLabel } from '../labels'
 import type { BoardData, BoardMetricSlot, BoardTimelineItem } from '../protocol'
+
+export { buildBoardMarkdownReport } from './markdown-report'
 
 export type PhaseBreakdown = {
   discussPct: number
@@ -9,6 +11,7 @@ export type PhaseBreakdown = {
   npuPct: number
   reviewPct: number
   hasData: boolean
+  isEstimated: boolean
 }
 
 export type BoardInsight = {
@@ -20,16 +23,22 @@ export type BoardInsight = {
 export type BoardAnalytics = {
   wallElapsedMs: number
   wallElapsedText: string
+  lastBusinessAt: string | null
+  lastAuditAt: string | null
   topicCount: number
   targetProgressPct: number | null
+  targetGap: number | null
   deltaVsBaselinePct: number | null
   npuQueueMs: number
   npuRunMs: number
   npuQueueSharePct: number | null
   npuQueueText: string
   npuRunText: string
+  npuMeasuredJobCount: number
   validExperiments: number
   invalidExperiments: number
+  failedExperiments: number
+  pendingExperiments: number
   totalExperiments: number
   adoptedVersionCount: number
   avgVersionMs: number | null
@@ -41,40 +50,75 @@ export type BoardAnalytics = {
 }
 
 function parseMs(ts?: string | null): number | null {
-  if (!ts) {return null}
+  if (!ts) {
+    return null
+  }
   const ms = Date.parse(ts)
   return Number.isFinite(ms) ? ms : null
 }
 
 export function formatDurationMs(ms: number | null | undefined): string {
-  if (typeof ms !== 'number' || !Number.isFinite(ms) || ms <= 0) {return '0m'}
+  if (typeof ms !== 'number' || !Number.isFinite(ms) || ms <= 0) {
+    return '0m'
+  }
   const totalSec = Math.round(ms / 1000)
-  if (totalSec < 60) {return `${totalSec}s`}
+  if (totalSec < 60) {
+    return `${totalSec}s`
+  }
   const totalMin = Math.round(totalSec / 60)
-  if (totalMin < 60) {return `${totalMin}m`}
+  if (totalMin < 60) {
+    return `${totalMin}m`
+  }
   const h = Math.floor(totalMin / 60)
   const m = totalMin % 60
   return m > 0 ? `${h}h${String(m).padStart(2, '0')}m` : `${h}h`
 }
 
-function classifyJobEvent(ev: BoardTimelineItem): 'queued' | 'running' | 'blocked' | 'terminal' {
+function classifyJobEvent(ev: BoardTimelineItem): 'queued' | 'running' | 'blocked' | 'terminal' | 'unknown' {
+  // Prefer structured jobState persisted by ledger over fragile text matching
+  const rawState = (ev.jobState || '').trim().toLowerCase()
+  if (rawState) {
+    if (rawState === 'blocked') {
+      return 'blocked'
+    }
+    if (rawState === 'running') {
+      return 'running'
+    }
+    if (['queued', 'waiting', 'pending', 'submitting'].includes(rawState)) {
+      return 'queued'
+    }
+    if (['finished', 'completed', 'done', 'failed', 'cancelled', 'canceled', 'verified', 'invalid'].includes(rawState)) {
+      return 'terminal'
+    }
+  }
+  // Legacy fallback for historical events recorded before structured jobState
   const text = `${ev.label || ''}`.toLowerCase()
-  if (/\bblocked\b/.test(text) || text.includes('阻塞')) {return 'blocked'}
-  if (/\brunning\b/.test(text) || text.includes('运行中')) {return 'running'}
+  if (/\bblocked\b/.test(text) || text.includes('阻塞')) {
+    return 'blocked'
+  }
+  if (/\brunning\b/.test(text) || text.includes('运行中')) {
+    return 'running'
+  }
   if (
     /\b(finished|completed|done|failed|cancelled|canceled|verified)\b/.test(text) ||
     text.includes('完成') ||
-    text.includes('失败')
+    text.includes('失败') ||
+    text.includes('取消')
   ) {
     return 'terminal'
   }
-  return 'queued'
+  if (/\b(queued|waiting|pending|submitting)\b/.test(text) || text.includes('排队') || text.includes('提交作业')) {
+    return 'queued'
+  }
+  return 'unknown'
 }
 
 function classifyPhase(ev: BoardTimelineItem): 'discuss' | 'implement' | 'npu' | 'review' {
   const lane = (ev.lane || '').toLowerCase()
   const cat = (ev.category || '').toLowerCase()
-  if (cat === 'job' || lane === 'npu') {return 'npu'}
+  if (cat === 'job' || lane === 'npu') {
+    return 'npu'
+  }
   if (
     cat === 'review' ||
     cat === 'measurement' ||
@@ -84,16 +128,24 @@ function classifyPhase(ev: BoardTimelineItem): 'discuss' | 'implement' | 'npu' |
   ) {
     return 'review'
   }
-  if (lane.includes('implement')) {return 'implement'}
+  if (lane.includes('implement')) {
+    return 'implement'
+  }
   return 'discuss'
 }
 
 function computePrimaryProgress(pm: BoardMetricSlot | null | undefined): {
   targetProgressPct: number | null
+  targetGap: number | null
   deltaVsBaselinePct: number | null
 } {
+  let targetGap: number | null = null
+  if (pm && typeof pm.value === 'number' && typeof pm.target === 'number') {
+    const rawGap = pm.direction === 'higher_is_better' ? pm.target - pm.value : pm.value - pm.target
+    targetGap = Number(rawGap.toFixed(2))
+  }
   if (!pm || typeof pm.value !== 'number' || typeof pm.baseline !== 'number' || pm.baseline === 0) {
-    return { targetProgressPct: null, deltaVsBaselinePct: null }
+    return { targetProgressPct: null, targetGap, deltaVsBaselinePct: null }
   }
   const deltaVsBaselinePct = Number(
     (((pm.value - pm.baseline) / Math.abs(pm.baseline)) * 100).toFixed(1)
@@ -102,20 +154,27 @@ function computePrimaryProgress(pm: BoardMetricSlot | null | undefined): {
   if (typeof pm.target === 'number' && pm.target !== pm.baseline) {
     targetProgressPct = Math.round(((pm.value - pm.baseline) / (pm.target - pm.baseline)) * 100)
   }
-  return { targetProgressPct, deltaVsBaselinePct }
+  return { targetProgressPct, targetGap, deltaVsBaselinePct }
 }
 
-function computeNpuDurations(board: BoardData, maxTs: number): { npuQueueMs: number; npuRunMs: number } {
+function computeNpuDurations(
+  board: BoardData,
+  maxTs: number
+): { npuQueueMs: number; npuRunMs: number; measuredJobCount: number } {
   const timeline = Array.isArray(board.timeline) ? board.timeline : []
   const experiments = Array.isArray(board.experiments) ? board.experiments : []
   const jobEventsByExp = new Map<
     string,
-    { ms: number; kind: 'queued' | 'running' | 'blocked' | 'terminal' }[]
+    { ms: number; kind: 'queued' | 'running' | 'blocked' | 'terminal' | 'unknown' }[]
   >()
   for (const ev of timeline) {
-    if ((ev.category !== 'job' && ev.lane !== 'npu') || !ev.refId) {continue}
+    if ((ev.category !== 'job' && ev.lane !== 'npu') || !ev.refId) {
+      continue
+    }
     const ms = parseMs(ev.startAt || ev.at)
-    if (ms === null) {continue}
+    if (ms === null) {
+      continue
+    }
     const list = jobEventsByExp.get(ev.refId) ?? []
     list.push({ ms, kind: classifyJobEvent(ev) })
     jobEventsByExp.set(ev.refId, list)
@@ -123,17 +182,32 @@ function computeNpuDurations(board: BoardData, maxTs: number): { npuQueueMs: num
 
   let npuQueueMs = 0
   let npuRunMs = 0
+  let measuredJobCount = 0
   for (const [expId, list] of jobEventsByExp.entries()) {
     list.sort((a, b) => a.ms - b.ms)
+    let jobContributed = false
     for (let i = 0; i < list.length - 1; i += 1) {
       const dt = Math.max(0, list[i + 1].ms - list[i].ms)
-      if (list[i].kind === 'queued') {npuQueueMs += dt}
-      else if (list[i].kind === 'running') {npuRunMs += dt}
+      if (list[i].kind === 'queued') {
+        npuQueueMs += dt
+        jobContributed = true
+      } else if (list[i].kind === 'running') {
+        npuRunMs += dt
+        jobContributed = true
+      }
     }
     const last = list.at(-1)
     if (last && board.activeJob?.experimentId === expId && maxTs > last.ms) {
-      if (board.activeJob.state === 'queued' && last.kind === 'queued') {npuQueueMs += maxTs - last.ms}
-      else if (board.activeJob.state === 'running' && last.kind === 'running') {npuRunMs += maxTs - last.ms}
+      if (board.activeJob.state === 'queued' && last.kind === 'queued') {
+        npuQueueMs += maxTs - last.ms
+        jobContributed = true
+      } else if (board.activeJob.state === 'running' && last.kind === 'running') {
+        npuRunMs += maxTs - last.ms
+        jobContributed = true
+      }
+    }
+    if (jobContributed) {
+      measuredJobCount += 1
     }
   }
 
@@ -141,10 +215,13 @@ function computeNpuDurations(board: BoardData, maxTs: number): { npuQueueMs: num
     for (const exp of experiments) {
       const s = parseMs(exp.startedAt)
       const f = parseMs(exp.finishedAt)
-      if (s !== null && f !== null && f > s) {npuRunMs += f - s}
+      if (s !== null && f !== null && f > s) {
+        npuRunMs += f - s
+        measuredJobCount += 1
+      }
     }
   }
-  return { npuQueueMs, npuRunMs }
+  return { npuQueueMs, npuRunMs, measuredJobCount }
 }
 
 function computePhaseBreakdown(timeline: BoardTimelineItem[]): PhaseBreakdown {
@@ -157,12 +234,14 @@ function computePhaseBreakdown(timeline: BoardTimelineItem[]): PhaseBreakdown {
 
   for (let i = 0; i < datedEvents.length - 1; i += 1) {
     const dt = Math.min(MAX_GAP_MS, Math.max(0, datedEvents[i + 1].ms - datedEvents[i].ms))
-    if (dt === 0) {continue}
+    if (dt === 0) {
+      continue
+    }
     phaseMs[classifyPhase(datedEvents[i].ev)] += dt
   }
   const total = phaseMs.discuss + phaseMs.implement + phaseMs.npu + phaseMs.review
   if (total <= 0) {
-    return { discussPct: 0, implementPct: 0, npuPct: 0, reviewPct: 0, hasData: false }
+    return { discussPct: 0, implementPct: 0, npuPct: 0, reviewPct: 0, hasData: false, isEstimated: true }
   }
   const discussPct = Math.round((phaseMs.discuss / total) * 100)
   const implementPct = Math.round((phaseMs.implement / total) * 100)
@@ -172,7 +251,8 @@ function computePhaseBreakdown(timeline: BoardTimelineItem[]): PhaseBreakdown {
     implementPct,
     npuPct,
     reviewPct: Math.max(0, 100 - discussPct - implementPct - npuPct),
-    hasData: true
+    hasData: true,
+    isEstimated: true
   }
 }
 
@@ -188,6 +268,8 @@ function buildInsight(
     unresolvedUnrecordedCount: number
     validExperiments: number
     invalidExperiments: number
+    failedExperiments: number
+    hasBaseline: boolean
   }
 ): BoardInsight {
   const activeState = board.activeJob?.state ?? 'idle'
@@ -196,6 +278,18 @@ function buildInsight(
       level: 'danger',
       title: '阻塞告警',
       message: `作业 ${board.activeJob?.experimentId || board.activeJob?.jobId || '当前作业'} 处于阻塞（blocked）状态，请停止继续提交并人工核查服务器 NPU 队列。`
+    }
+  }
+  if (!params.hasBaseline && params.validExperiments === 0) {
+    const queuedProps = (board.proposals ?? []).filter((p) => p.status === 'queued').map((p) => p.id)
+    const waitingText =
+      queuedProps.length > 0
+        ? `待实施提案 ${queuedProps.join('、')} 需在确立隔离基线并完成初审后执行。`
+        : '请先确认独立代码目录并完成 V0 基线冷启动测量。'
+    return {
+      level: 'warn',
+      title: '待确认基线测量',
+      message: `尚未确立 V0 基线，已提交作业 0 次。${waitingText}`
     }
   }
   if (params.unlockCandidateIds.length > 0) {
@@ -242,11 +336,72 @@ function buildInsight(
     params.totalNpuMs > 0
       ? `NPU 运行 ${formatDurationMs(params.npuRunMs)} / 排队 ${formatDurationMs(params.npuQueueMs)}（排队占比 ${params.npuQueueSharePct ?? 0}%）`
       : '尚无 NPU 运行耗时记录'
+  const failSuffix = params.failedExperiments > 0 ? `，启动失败 ${params.failedExperiments} 次` : ''
   return {
     level: 'info',
-    title: '运行正常',
-    message: `主线位于 ${board.mainline?.version || 'V0'}，已完成 ${params.validExperiments} 次有效校验（无效 ${params.invalidExperiments} 次），${npuSummary}。`
+    title: '实验进展正常',
+    message: `主线位于 ${board.mainline?.version || 'V0'}，校验通过 ${params.validExperiments} 次（无效 ${params.invalidExperiments} 次${failSuffix}），${npuSummary}。`
   }
+}
+
+function computeBusinessSpan(board: BoardData, timeline: BoardTimelineItem[]): {
+  wallElapsedMs: number
+  effectiveMaxTs: number
+  lastBusinessAt: string | null
+  lastAuditAt: string | null
+} {
+  const history = Array.isArray(board.mainline?.history) ? board.mainline.history : []
+  const bizTs: { ms: number; iso: string }[] = []
+  for (const ev of timeline) {
+    const iso = ev.startAt || ev.at
+    const ms = parseMs(iso)
+    if (ms !== null) {
+      bizTs.push({ ms, iso })
+    }
+  }
+  for (const h of history) {
+    const ms = parseMs(h.adoptedAt)
+    if (ms !== null) {
+      bizTs.push({ ms, iso: h.adoptedAt })
+    }
+  }
+  bizTs.sort((a, b) => a.ms - b.ms)
+
+  const minTs = bizTs[0]?.ms ?? 0
+  const maxBizTs = bizTs.at(-1)?.ms ?? 0
+  const isJobActive = board.activeJob?.state === 'queued' || board.activeJob?.state === 'running'
+  const updatedMs = parseMs(board.updatedAt)
+  const effectiveMaxTs = isJobActive && updatedMs !== null && updatedMs > maxBizTs ? updatedMs : maxBizTs
+  const wallElapsedMs =
+    bizTs.length >= 2 || (bizTs.length === 1 && effectiveMaxTs > minTs)
+      ? Math.max(0, effectiveMaxTs - minTs)
+      : 0
+  const lastBusinessAt = bizTs.at(-1)?.iso ?? null
+  const auditorMember = (board.members ?? []).find(
+    (m) => (m.role || '').toLowerCase() === 'auditor' || (m.name || '').toLowerCase().includes('auditor')
+  )
+  const lastAuditAt =
+    auditorMember?.updatedAt ||
+    (board.updatedAt && board.updatedAt !== lastBusinessAt ? board.updatedAt : null)
+  return { wallElapsedMs, effectiveMaxTs, lastBusinessAt, lastAuditAt }
+}
+
+function countExperimentOutcomes(experiments: NonNullable<BoardData['experiments']>): {
+  validExperiments: number
+  invalidExperiments: number
+  failedExperiments: number
+  pendingExperiments: number
+} {
+  const validExperiments = experiments.filter((e) => e.verdicts?.search_valid).length
+  const invalidExperiments = experiments.filter((e) => e.verdicts && !e.verdicts.search_valid).length
+  const failedExperiments = experiments.filter(
+    (e) => !e.verdicts && (e.status === 'failed' || e.status === 'cancelled')
+  ).length
+  const pendingExperiments = Math.max(
+    0,
+    experiments.length - validExperiments - invalidExperiments - failedExperiments
+  )
+  return { validExperiments, invalidExperiments, failedExperiments, pendingExperiments }
 }
 
 export function computeBoardAnalytics(board: BoardData): BoardAnalytics {
@@ -255,23 +410,8 @@ export function computeBoardAnalytics(board: BoardData): BoardAnalytics {
   const proposals = Array.isArray(board.proposals) ? board.proposals : []
   const history = Array.isArray(board.mainline?.history) ? board.mainline.history : []
 
-  const allTs: number[] = []
-  for (const ev of timeline) {
-    const ms = parseMs(ev.startAt || ev.at)
-    if (ms !== null) {allTs.push(ms)}
-  }
-  for (const h of history) {
-    const ms = parseMs(h.adoptedAt)
-    if (ms !== null) {allTs.push(ms)}
-  }
-  const updatedMs = parseMs(board.updatedAt)
-  if (updatedMs !== null) {allTs.push(updatedMs)}
-
-  const minTs = allTs.length > 0 ? Math.min(...allTs) : 0
-  const maxTs = allTs.length > 0 ? Math.max(...allTs) : 0
-  const wallElapsedMs = allTs.length >= 2 ? Math.max(0, maxTs - minTs) : 0
-
-  const { npuQueueMs, npuRunMs } = computeNpuDurations(board, maxTs)
+  const { wallElapsedMs, effectiveMaxTs, lastBusinessAt, lastAuditAt } = computeBusinessSpan(board, timeline)
+  const { npuQueueMs, npuRunMs, measuredJobCount } = computeNpuDurations(board, effectiveMaxTs)
   const totalNpuMs = npuQueueMs + npuRunMs
   const npuQueueSharePct = totalNpuMs > 0 ? Math.round((npuQueueMs / totalNpuMs) * 100) : null
 
@@ -287,8 +427,8 @@ export function computeBoardAnalytics(board: BoardData): BoardAnalytics {
     }
   }
 
-  const validExperiments = experiments.filter((e) => e.verdicts?.search_valid).length
-  const invalidExperiments = experiments.filter((e) => e.verdicts && !e.verdicts.search_valid).length
+  const { validExperiments, invalidExperiments, failedExperiments, pendingExperiments } =
+    countExperimentOutcomes(experiments)
   const unlockCandidateIds = proposals
     .filter((p) => p.status === 'dormant' && p.unlockCandidate)
     .map((p) => p.id)
@@ -298,7 +438,9 @@ export function computeBoardAnalytics(board: BoardData): BoardAnalytics {
       )
     : []
   const unresolvedUnrecordedCount = (board.unrecordedNotes ?? []).filter((n) => !n.resolved).length
-  const { targetProgressPct, deltaVsBaselinePct } = computePrimaryProgress(board.mainline?.primaryMetric)
+  const { targetProgressPct, targetGap, deltaVsBaselinePct } = computePrimaryProgress(
+    board.mainline?.primaryMetric
+  )
   const insight = buildInsight(board, {
     unlockCandidateIds,
     pendingDormantReviewIds,
@@ -308,22 +450,30 @@ export function computeBoardAnalytics(board: BoardData): BoardAnalytics {
     totalNpuMs,
     unresolvedUnrecordedCount,
     validExperiments,
-    invalidExperiments
+    invalidExperiments,
+    failedExperiments,
+    hasBaseline: history.length > 0 && typeof board.mainline?.primaryMetric?.value === 'number'
   })
 
   return {
     wallElapsedMs,
     wallElapsedText: formatDurationMs(wallElapsedMs),
+    lastBusinessAt,
+    lastAuditAt,
     topicCount: Array.isArray(board.topics) ? board.topics.length : 0,
     targetProgressPct,
+    targetGap,
     deltaVsBaselinePct,
     npuQueueMs,
     npuRunMs,
     npuQueueSharePct,
     npuQueueText: formatDurationMs(npuQueueMs),
     npuRunText: formatDurationMs(npuRunMs),
+    npuMeasuredJobCount: measuredJobCount,
     validExperiments,
     invalidExperiments,
+    failedExperiments,
+    pendingExperiments,
     totalExperiments: experiments.length,
     adoptedVersionCount,
     avgVersionMs,
@@ -333,98 +483,4 @@ export function computeBoardAnalytics(board: BoardData): BoardAnalytics {
     unresolvedUnrecordedCount,
     insight
   }
-}
-
-function fmtMetricVal(val: number | null | undefined, unit?: string): string {
-  if (typeof val !== 'number') {return '--'}
-  const numStr = Number.isInteger(val) ? String(val) : Number(val.toFixed(2)).toString()
-  return unit ? `${numStr} ${unit}` : numStr
-}
-
-function appendMainlineMarkdown(lines: string[], board: BoardData, unit?: string): void {
-  const pm = board.mainline?.primaryMetric
-  lines.push('## 主线演进历史', '')
-  lines.push(`| 版本 | 提案 | 复测实验 | ${pm?.name || '主指标'} | 较 V0 | Commit | 配置摘要 |`)
-  lines.push('| --- | --- | --- | --- | --- | --- | --- |')
-  for (const h of board.mainline?.history ?? []) {
-    const delta = typeof h.deltaPct === 'number' ? `${h.deltaPct > 0 ? '+' : ''}${h.deltaPct}%` : '--'
-    const sha = h.commitSha ? h.commitSha.slice(0, 8) : '--'
-    const cfg = h.configurationSha256 ? h.configurationSha256.slice(0, 8) : '--'
-    lines.push(
-      `| ${h.version} | ${h.proposalId || '基线'} | ${h.experimentId || '--'} | ${fmtMetricVal(h.primaryValue, unit)} | ${delta} | \`${sha}\` | \`${cfg}\` |`
-    )
-  }
-  lines.push('')
-}
-
-function appendProposalsMarkdown(lines: string[], board: BoardData): void {
-  lines.push('## 提案台账与最终结论', '')
-  lines.push('| 提案 | 议题 | 状态 | 根因 | 关联实验 | 结论与依据 |')
-  lines.push('| --- | --- | --- | --- | --- | --- |')
-  for (const p of board.proposals ?? []) {
-    const rationale = (p.rationale || p.hypothesis || '--').replace(/\s+/g, ' ').replace(/\|/g, '\\|')
-    const title = (p.title || '').replace(/\|/g, '\\|')
-    const exps = (p.experiments ?? []).join(', ') || '--'
-    const star = p.status === 'dormant' && p.unlockCandidate ? ' ★可重测' : ''
-    lines.push(
-      `| ${p.id} ${title} | ${p.topicId || '--'} | ${getStatusLabel(p.status, board)}${star} | ${getRootCauseLabel(p.rootCause, board)} | ${exps} | ${rationale} |`
-    )
-  }
-}
-
-function appendAppendixMarkdown(lines: string[], board: BoardData): void {
-  const unrecorded = (board.unrecordedNotes ?? []).filter((n) => !n.resolved)
-  if (unrecorded.length > 0) {
-    lines.push('', '## 未入账结论', '')
-    for (const n of unrecorded) {
-      lines.push(`- [${n.id}] ${n.summary}（登记：${n.reportedBy || '--'} · ${n.at}）`)
-    }
-  }
-
-  const kbStats = Array.isArray(board.knowledgeStats) ? board.knowledgeStats : []
-  if (kbStats.length > 0) {
-    lines.push('', '## 知识源引用与采纳率', '')
-    lines.push('| 知识源 | 引用次数 | 采纳次数 | 采纳率 |')
-    lines.push('| --- | --- | --- | --- |')
-    for (const ks of kbStats) {
-      lines.push(`| ${ks.sourceId} | ${ks.citations} | ${ks.adoptedCitations} | ${ks.adoptionRate}% |`)
-    }
-  }
-}
-
-export function buildBoardMarkdownReport(board: BoardData): string {
-  const analytics = computeBoardAnalytics(board)
-  const pm = board.mainline?.primaryMetric
-  const lines: string[] = []
-
-  lines.push(`# ${board.project || '调优实验摘要'}`, '')
-  lines.push(`- **快照版本**：rev=${board.revision ?? 0}（更新于 ${board.updatedAt || '--'}）`)
-  if (board.scenario?.hardware) {
-    lines.push(`- **运行环境**：${board.scenario.hardware}`)
-  }
-  if (board.scenario?.objective) {
-    lines.push(`- **实验目标**：${board.scenario.objective}`)
-  }
-  const deltaText =
-    analytics.deltaVsBaselinePct !== null
-      ? `（较 V0 ${analytics.deltaVsBaselinePct > 0 ? '+' : ''}${analytics.deltaVsBaselinePct}%）`
-      : ''
-  const targetText =
-    pm && typeof pm.target === 'number' ? ` · 目标 ${fmtMetricVal(pm.target, pm.unit)}` : ''
-  lines.push(
-    `- **当前主线**：${board.mainline?.version || 'V0'} · ${pm?.name || '主指标'} ${fmtMetricVal(pm?.value, pm?.unit)}${deltaText}${targetText}`
-  )
-  const shareText =
-    analytics.npuQueueSharePct !== null ? `（排队占比 ${analytics.npuQueueSharePct}%）` : ''
-  lines.push(
-    `- **耗时与作业**：已运行 ${analytics.wallElapsedText} · NPU 运行 ${analytics.npuRunText} / 排队 ${analytics.npuQueueText}${shareText} · 平均每版本 ${analytics.avgVersionText}`
-  )
-  lines.push(`- **${analytics.insight.title}**：${analytics.insight.message}`, '')
-
-  appendMainlineMarkdown(lines, board, pm?.unit)
-  appendProposalsMarkdown(lines, board)
-  appendAppendixMarkdown(lines, board)
-
-  lines.push('')
-  return `${lines.join('\n')}\n`
 }

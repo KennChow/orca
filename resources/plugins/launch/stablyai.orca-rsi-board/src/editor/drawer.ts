@@ -1,4 +1,9 @@
-// Proposal detail drawer for the wide-screen board editor (natural Chinese labels + group jump-back).
+// Proposal detail drawer with decision-first hierarchy:
+// 1. Key metric comparison & final verdict at top (Mainline vs Candidate vs Independent Retest + exact Guard/Accuracy values)
+// 2. Measured experiments & evidence
+// 3. Unlock condition (when dormant)
+// 4. Proposal hypothesis & citations
+// 5. Reviews & group thread
 import {
   getExperimentKindLabel,
   getJobStateLabel,
@@ -13,9 +18,88 @@ export type DrawerCallbacks = {
   onOpenGroupMessage?: (ref: BoardGroupRef) => void
 }
 
+function fmtDeltaPct(val: number | null | undefined, refVal: number | null | undefined): string | null {
+  if (typeof val !== 'number' || typeof refVal !== 'number' || refVal === 0) {
+    return null
+  }
+  const pct = ((val - refVal) / Math.abs(refVal)) * 100
+  return `${pct > 0 ? '+' : ''}${pct.toFixed(2)}%`
+}
+
+function formatGuardSummary(board: BoardData, exp: BoardExperiment): string | null {
+  if (Array.isArray(exp.guardResults) && exp.guardResults.length > 0) {
+    return exp.guardResults
+      .map((g) => {
+        const limit =
+          typeof g.max === 'number'
+            ? `上限 ${g.max}`
+            : typeof g.min === 'number'
+              ? `下限 ${g.min}`
+              : ''
+        const valStr = typeof g.value === 'number' ? Number(g.value.toFixed(2)).toString() : '--'
+        return `${g.name || g.metric} ${valStr}${limit ? `（${limit}，${g.passed ? '通过' : '超限'}）` : ''}`
+      })
+      .join(' · ')
+  }
+  const guards = board.scenario?.guards ?? []
+  if (guards.length > 0 && exp.recomputedMetrics) {
+    const parts: string[] = []
+    for (const g of guards) {
+      const key = g.key || g.metric
+      if (!key) {
+        continue
+      }
+      const val = exp.recomputedMetrics[key]
+      if (typeof val !== 'number') {
+        continue
+      }
+      const unit = g.unit ? ` ${g.unit}` : ''
+      const maxOk = typeof g.max === 'number' ? val <= g.max : true
+      const minOk = typeof g.min === 'number' ? val >= g.min : true
+      const passed = maxOk && minOk
+      const limit =
+        typeof g.max === 'number'
+          ? `上限 ${g.max}${unit}`
+          : typeof g.min === 'number'
+            ? `下限 ${g.min}${unit}`
+            : ''
+      parts.push(`${g.name || key} ${val.toFixed(2)}${unit}${limit ? `（${limit}，${passed ? '通过' : '超限'}）` : ''}`)
+    }
+    if (parts.length > 0) {
+      return parts.join(' · ')
+    }
+  }
+  return null
+}
+
+function formatAccuracySummary(board: BoardData, exp: BoardExperiment): string | null {
+  const det = exp.accuracyDetail
+  if (det && Array.isArray(det.checks) && det.checks.length > 0) {
+    const cc = det.checks.find((c) => c.check === 'correct_count')
+    const ec = det.checks.find((c) => c.check === 'error_count')
+    const total = det.samplesCount ? `/${det.samplesCount}` : ''
+    const parts: string[] = []
+    if (cc && typeof cc.value === 'number') {
+      parts.push(`答对 ${cc.value}${total}`)
+    }
+    if (ec && typeof ec.value === 'number') {
+      parts.push(`错误 ${ec.value}`)
+    }
+    if (parts.length > 0) {
+      return `${parts.join('，')}（${det.passed ? '通过' : '未通过'}）`
+    }
+  }
+  if (typeof exp.accuracyPassed === 'boolean') {
+    const suite = board.scenario?.accuracyPolicy?.suite
+    return `${suite ? `${suite} ` : ''}${exp.accuracyPassed ? '通过' : '未通过'}`
+  }
+  return null
+}
+
 function renderDrawerHeader(
   board: BoardData,
   prop: BoardProposal,
+  retestDeltaText: string | null,
   callbacks?: DrawerCallbacks
 ): HTMLElement {
   const head = el('div', 'drawer-sec')
@@ -24,6 +108,11 @@ function renderDrawerHeader(
   titleRow.append(el('span', 'ref', prop.id), makeStatusBadge(prop.status, board))
   if (prop.adoptedVersion) {
     titleRow.append(el('span', 'ref', prop.adoptedVersion))
+  }
+  if (retestDeltaText) {
+    const deltaChip = el('span', 'badge', retestDeltaText)
+    deltaChip.style.cssText = 'background:rgba(106,169,255,0.14);color:var(--orca-foreground, #e6e8ec)'
+    titleRow.append(deltaChip)
   }
   if (prop.status === 'dormant' && prop.unlockCandidate) {
     const u = el('span', 'badge', '★ 可重测')
@@ -50,35 +139,69 @@ function renderDrawerHeader(
   return head
 }
 
-function renderDrawerReviews(prop: BoardProposal): HTMLElement {
-  const sec2 = el('div', 'drawer-sec')
-  sec2.append(el('div', 'k', `2. 评审意见（${prop.reviews?.length ?? 0}）`))
-  if (prop.reviews && prop.reviews.length > 0) {
-    for (const r of prop.reviews) {
-      const row = el('div')
-      row.style.marginBottom = '5px'
-      row.append(
-        el('span', 'mono', `[${getReviewVerdictLabel(r.verdict)}] ${r.reviewer}: `),
-        el('span', undefined, r.comment)
-      )
-      sec2.append(row)
+function renderDecisionSummaryCard(
+  board: BoardData,
+  prop: BoardProposal,
+  latestCand: BoardExperiment | null,
+  latestRetest: BoardExperiment | null
+): HTMLElement {
+  const sec = el('div', 'drawer-sec')
+  sec.append(el('div', 'k', '1. 决策与核心数值对比'))
+
+  const pm = board.mainline?.primaryMetric
+  const unit = pm?.unit
+  const mlVer = board.mainline?.version || 'V0'
+  const mlVal = pm?.value ?? null
+  const primaryExp = latestRetest || latestCand
+
+  const grid = el('div', 'cmp-grid')
+  const addCell = (label: string, val: string) => {
+    const cell = el('div', 'cmp-cell')
+    cell.append(el('div', 'sub', label), el('div', 'mono cmp-val', val))
+    grid.append(cell)
+  }
+  addCell(`当前最佳（${mlVer}）`, fmtVal(mlVal, unit))
+  addCell(latestCand ? `候选自测（${latestCand.id}）` : '候选自测', fmtVal(latestCand?.primaryValue, unit))
+  addCell(
+    latestRetest ? `独立复测（${latestRetest.id}）` : '独立复测',
+    fmtVal(latestRetest?.primaryValue, unit)
+  )
+  const deltaStr = fmtDeltaPct(primaryExp?.primaryValue, mlVal)
+  addCell(
+    latestRetest ? `复测相对 ${mlVer}` : latestCand ? `自测相对 ${mlVer}` : '相对主线',
+    deltaStr || '--'
+  )
+  sec.append(grid)
+
+  if (primaryExp) {
+    const guardText = formatGuardSummary(board, primaryExp)
+    if (guardText) {
+      sec.append(el('div', 'sub', `约束核验：${guardText}`))
     }
-  } else {
-    sec2.append(el('div', 'muted', '暂无评审意见'))
+    const accText = formatAccuracySummary(board, primaryExp)
+    if (accText) {
+      sec.append(el('div', 'sub', `精度核验：${accText}`))
+    }
   }
-  if (prop.threadSnippet) {
-    sec2.append(el('div', 'sub', `群聊摘录：${prop.threadSnippet}`))
+
+  if (prop.rootCause) {
+    const rcEl = el('div', 'mono', `结论根因：${getRootCauseLabel(prop.rootCause, board)}`)
+    rcEl.style.marginTop = '6px'
+    sec.append(rcEl)
   }
-  return sec2
+  const ratEl = el('div', undefined, prop.rationale || '（待裁决）')
+  ratEl.style.marginTop = '4px'
+  sec.append(ratEl)
+  return sec
 }
 
 function renderDrawerExperiments(board: BoardData, prop: BoardProposal): HTMLElement {
   const expsById = new Map<string, BoardExperiment>((board.experiments ?? []).map((e) => [e.id, e]))
-  const sec3 = el('div', 'drawer-sec')
-  sec3.append(el('div', 'k', `3. 实测与校验（${prop.experiments?.length ?? 0}）`))
+  const sec = el('div', 'drawer-sec')
+  sec.append(el('div', 'k', `2. 实测与校验明细（${prop.experiments?.length ?? 0}）`))
   if (!prop.experiments || prop.experiments.length === 0) {
-    sec3.append(el('div', 'muted', '暂无关联实验'))
-    return sec3
+    sec.append(el('div', 'muted', '暂无关联实验'))
+    return sec
   }
   const unit = board.mainline?.primaryMetric?.unit
   for (const eid of prop.experiments) {
@@ -87,15 +210,17 @@ function renderDrawerExperiments(board: BoardData, prop: BoardProposal): HTMLEle
       continue
     }
     const row = el('div')
-    row.style.marginBottom = '6px'
+    row.style.marginBottom = '7px'
     const v = e.verdicts
-    const verdictText = v
-      ? `有效 ${v.search_valid ? '✓' : '✗'} · 达护栏 ${v.ranking_qualified ? '✓' : '✗'} · 达目标 ${v.target_met ? '✓' : '✗'}`
+    const guardText = formatGuardSummary(board, e)
+    const statusDesc = v
+      ? `校验 ${v.search_valid ? '通过' : '失败'} · 约束 ${v.ranking_qualified ? '满足' : '未满足'}`
       : getJobStateLabel(e.status)
     const staleTag = e.staleContract ? ` [旧口径 v${e.cardVersion ?? 1}]` : ''
     const kindLabel = getExperimentKindLabel(e.kind)
     row.append(
-      el('div', 'mono', `${e.id} [${kindLabel}]${staleTag} ${fmtVal(e.primaryValue, unit)} · ${verdictText}`),
+      el('div', 'mono', `${e.id} [${kindLabel}]${staleTag} ${fmtVal(e.primaryValue, unit)} · ${statusDesc}`),
+      ...(guardText ? [el('div', 'sub', guardText)] : []),
       el(
         'div',
         'sub',
@@ -108,9 +233,31 @@ function renderDrawerExperiments(board: BoardData, prop: BoardProposal): HTMLEle
           .join(' | ')
       )
     )
-    sec3.append(row)
+    sec.append(row)
   }
-  return sec3
+  return sec
+}
+
+function renderDrawerReviews(prop: BoardProposal): HTMLElement {
+  const sec = el('div', 'drawer-sec')
+  sec.append(el('div', 'k', `评审意见（${prop.reviews?.length ?? 0}）`))
+  if (prop.reviews && prop.reviews.length > 0) {
+    for (const r of prop.reviews) {
+      const row = el('div')
+      row.style.marginBottom = '5px'
+      row.append(
+        el('span', 'mono', `[${getReviewVerdictLabel(r.verdict)}] ${r.reviewer}: `),
+        el('span', undefined, r.comment)
+      )
+      sec.append(row)
+    }
+  } else {
+    sec.append(el('div', 'muted', '暂无评审意见'))
+  }
+  if (prop.threadSnippet) {
+    sec.append(el('div', 'sub', `群聊摘录：${prop.threadSnippet}`))
+  }
+  return sec
 }
 
 export function renderDrawer(
@@ -122,21 +269,54 @@ export function renderDrawer(
   if (!prop) {
     box.append(
       el('div', 'k', '提案详情'),
-      el('div', 'muted', '点击左侧任意提案，查看方案、评审意见、实测结果、最终结论和恢复条件。')
+      el('div', 'muted', '点击或按回车选择左侧任意提案，查看核心实测对比、最终结论、证据与评审意见。')
     )
     return box
   }
 
-  const sec1 = el('div', 'drawer-sec')
-  sec1.append(el('div', 'k', '1. 方案与假设'), el('div', undefined, prop.hypothesis || '（未填假设）'))
+  const expsById = new Map<string, BoardExperiment>((board.experiments ?? []).map((e) => [e.id, e]))
+  const propExps = (prop.experiments ?? [])
+    .map((id) => expsById.get(id))
+    .filter((e): e is BoardExperiment => Boolean(e))
+  const reversedExps = propExps.toReversed()
+  const latestCand = reversedExps.find((e) => e.kind === 'candidate') ?? null
+  const latestRetest = reversedExps.find((e) => e.kind === 'independent_retest') ?? null
+  const mlVer = board.mainline?.version || 'V0'
+  const deltaRaw = fmtDeltaPct(latestRetest?.primaryValue ?? latestCand?.primaryValue, board.mainline?.primaryMetric?.value)
+  const headerDelta = deltaRaw
+    ? `${latestRetest ? '复测' : '自测'}较 ${mlVer} ${deltaRaw}`
+    : null
+
+  box.append(
+    renderDrawerHeader(board, prop, headerDelta, callbacks),
+    renderDecisionSummaryCard(board, prop, latestCand, latestRetest),
+    renderDrawerExperiments(board, prop)
+  )
+
+  if (prop.status === 'dormant' || prop.unlockCondition || prop.unlockNote) {
+    const secUnlock = el('div', 'drawer-sec')
+    secUnlock.append(el('div', 'k', `3. 恢复条件（已重新启用 ${prop.reactivations ?? 0}/2）`))
+    const uc = prop.unlockCondition
+    secUnlock.append(el('div', 'mono', typeof uc === 'string' ? uc : uc ? JSON.stringify(uc) : '--'))
+    if (prop.patchPath) {
+      secUnlock.append(el('div', 'sub', `补丁路径：${prop.patchPath}`))
+    }
+    if (prop.unlockNote) {
+      secUnlock.append(el('div', 'sub', `巡检提示：${prop.unlockNote}`))
+    }
+    box.append(secUnlock)
+  }
+
+  const secHyp = el('div', 'drawer-sec')
+  secHyp.append(el('div', 'k', '方案与假设'), el('div', undefined, prop.hypothesis || '（未填假设）'))
   if (prop.expectedImpact) {
-    sec1.append(el('div', 'sub', `预期收益：${prop.expectedImpact}`))
+    secHyp.append(el('div', 'sub', `预期收益：${prop.expectedImpact}`))
   }
   if (prop.parent) {
-    sec1.append(el('div', 'sub', `父节点：${prop.parent}`))
+    secHyp.append(el('div', 'sub', `父节点：${prop.parent}`))
   }
   if (Array.isArray(prop.citedKnowledge) && prop.citedKnowledge.length > 0) {
-    sec1.append(
+    secHyp.append(
       el(
         'div',
         'sub',
@@ -144,35 +324,7 @@ export function renderDrawer(
       )
     )
   }
-
-  const sec4 = el('div', 'drawer-sec')
-  sec4.append(el('div', 'k', '4. 最终结论'))
-  if (prop.rootCause) {
-    sec4.append(el('div', 'mono', `根因：${getRootCauseLabel(prop.rootCause, board)}`))
-  }
-  sec4.append(el('div', undefined, prop.rationale || '（待裁决）'))
-
-  box.append(
-    renderDrawerHeader(board, prop, callbacks),
-    sec1,
-    renderDrawerReviews(prop),
-    renderDrawerExperiments(board, prop),
-    sec4
-  )
-
-  if (prop.status === 'dormant' || prop.unlockCondition || prop.unlockNote) {
-    const sec5 = el('div', 'drawer-sec')
-    sec5.append(el('div', 'k', `5. 恢复条件（已重新启用 ${prop.reactivations ?? 0}/2）`))
-    const uc = prop.unlockCondition
-    sec5.append(el('div', 'mono', typeof uc === 'string' ? uc : uc ? JSON.stringify(uc) : '--'))
-    if (prop.patchPath) {
-      sec5.append(el('div', 'sub', `补丁路径：${prop.patchPath}`))
-    }
-    if (prop.unlockNote) {
-      sec5.append(el('div', 'sub', `审计提示：${prop.unlockNote}`))
-    }
-    box.append(sec5)
-  }
+  box.append(secHyp, renderDrawerReviews(prop))
 
   return box
 }
