@@ -134,7 +134,7 @@ function renderChartChrome(
   let headerText = `${pm.name}${unit}（${dirLabel}，统一时间轴）`
   if (typeof pm.target === 'number' && typeof pm.value === 'number') {
     const rawGap = pm.direction === 'higher_is_better' ? pm.target - pm.value : pm.value - pm.target
-    const qual = evaluateMainlineQualification(board, Number(rawGap.toFixed(2)), null)
+    const qual = evaluateMainlineQualification(board, rawGap, null)
     const statusDesc = qual.targetStatusText || (rawGap > 0 ? `距目标还差 ${fmtNum(rawGap, pm.unit)}` : '未达标')
     headerText += ` · 目标 ${fmtNum(pm.target, pm.unit)}（${statusDesc}）`
   } else if (typeof pm.target === 'number') {

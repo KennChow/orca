@@ -25,6 +25,7 @@ export type BoardAnalytics = {
   topicCount: number
   targetProgressPct: number | null
   targetGap: number | null
+  rawTargetGap: number | null
   deltaVsBaselinePct: number | null
   npuQueueMs: number
   npuRunMs: number
@@ -34,6 +35,7 @@ export type BoardAnalytics = {
   npuMeasuredJobCount: number
   currentNpuQueueMs: number
   currentNpuRunMs: number
+  currentNpuQueueSharePct: number | null
   currentNpuQueueText: string
   currentNpuRunText: string
   validExperiments: number
@@ -147,24 +149,28 @@ function classifyPhase(ev: BoardTimelineItem): 'discuss' | 'implement' | 'npu' |
 function computePrimaryProgress(pm: BoardMetricSlot | null | undefined): {
   targetProgressPct: number | null
   targetGap: number | null
+  rawTargetGap: number | null
   deltaVsBaselinePct: number | null
 } {
   let targetGap: number | null = null
+  let rawTargetGap: number | null = null
   if (pm && typeof pm.value === 'number' && typeof pm.target === 'number') {
-    const rawGap = pm.direction === 'higher_is_better' ? pm.target - pm.value : pm.value - pm.target
-    targetGap = Number(rawGap.toFixed(2))
+    rawTargetGap = pm.direction === 'higher_is_better' ? pm.target - pm.value : pm.value - pm.target
+    const abs = Math.abs(rawTargetGap)
+    targetGap = abs > 0 && abs < 0.01 ? Number(rawTargetGap.toFixed(6)) : Number(rawTargetGap.toFixed(2))
   }
   if (!pm || typeof pm.value !== 'number' || typeof pm.baseline !== 'number' || pm.baseline === 0) {
-    return { targetProgressPct: null, targetGap, deltaVsBaselinePct: null }
+    return { targetProgressPct: null, targetGap, rawTargetGap, deltaVsBaselinePct: null }
   }
   const deltaVsBaselinePct = Number(
     (((pm.value - pm.baseline) / Math.abs(pm.baseline)) * 100).toFixed(1)
   )
   let targetProgressPct: number | null = null
   if (typeof pm.target === 'number' && pm.target !== pm.baseline) {
-    targetProgressPct = Math.round(((pm.value - pm.baseline) / (pm.target - pm.baseline)) * 100)
+    const rawPct = Math.round(((pm.value - pm.baseline) / (pm.target - pm.baseline)) * 100)
+    targetProgressPct = rawTargetGap !== null && rawTargetGap > 0 && rawPct >= 100 ? 99 : rawPct
   }
-  return { targetProgressPct, targetGap, deltaVsBaselinePct }
+  return { targetProgressPct, targetGap, rawTargetGap, deltaVsBaselinePct }
 }
 
 function computeNpuDurations(
@@ -384,6 +390,9 @@ export function computeBoardAnalytics(board: BoardData): BoardAnalytics {
       : computeNpuDurations(board, effectiveMaxTs, currentExpIdSet)
   const totalNpuMs = npuQueueMs + npuRunMs
   const npuQueueSharePct = totalNpuMs > 0 ? Math.round((npuQueueMs / totalNpuMs) * 100) : null
+  const currentTotalNpuMs = curNpu.npuQueueMs + curNpu.npuRunMs
+  const currentNpuQueueSharePct =
+    currentTotalNpuMs > 0 ? Math.round((curNpu.npuQueueMs / currentTotalNpuMs) * 100) : null
 
   const adoptedVersionCount = Math.max(0, history.length - 1)
   let avgVersionMs: number | null = null
@@ -407,17 +416,20 @@ export function computeBoardAnalytics(board: BoardData): BoardAnalytics {
       )
     : []
   const unresolvedUnrecordedCount = (board.unrecordedNotes ?? []).filter((n) => !n.resolved).length
-  const { targetProgressPct, targetGap, deltaVsBaselinePct } = computePrimaryProgress(
+  const { targetProgressPct, targetGap, rawTargetGap, deltaVsBaselinePct } = computePrimaryProgress(
     board.mainline?.primaryMetric
   )
-  const qualification = evaluateMainlineQualification(board, targetGap, targetProgressPct)
+  const qualification = evaluateMainlineQualification(board, rawTargetGap, targetProgressPct)
+  const useCurrentNpu = counts.historicalExperiments > 0
   const insight = buildInsight(board, {
     unlockCandidateIds,
     pendingDormantReviewIds,
-    npuQueueSharePct,
-    npuQueueMs,
-    npuRunMs,
-    totalNpuMs,
+    npuQueueSharePct: useCurrentNpu ? currentNpuQueueSharePct : npuQueueSharePct,
+    npuQueueMs: useCurrentNpu ? curNpu.npuQueueMs : npuQueueMs,
+    npuRunMs: useCurrentNpu ? curNpu.npuRunMs : npuRunMs,
+    totalNpuMs: useCurrentNpu ? currentTotalNpuMs : totalNpuMs,
+    historicalNpuQueueMs: useCurrentNpu ? npuQueueMs : 0,
+    historicalNpuRunMs: useCurrentNpu ? npuRunMs : 0,
     unresolvedUnrecordedCount,
     validExperiments: counts.validExperiments,
     qualifiedExperiments: counts.qualifiedExperiments,
@@ -439,6 +451,7 @@ export function computeBoardAnalytics(board: BoardData): BoardAnalytics {
     topicCount: Array.isArray(board.topics) ? board.topics.length : 0,
     targetProgressPct,
     targetGap,
+    rawTargetGap,
     deltaVsBaselinePct,
     npuQueueMs,
     npuRunMs,
@@ -448,6 +461,7 @@ export function computeBoardAnalytics(board: BoardData): BoardAnalytics {
     npuMeasuredJobCount: measuredJobCount,
     currentNpuQueueMs: curNpu.npuQueueMs,
     currentNpuRunMs: curNpu.npuRunMs,
+    currentNpuQueueSharePct,
     currentNpuQueueText: formatDurationMs(curNpu.npuQueueMs),
     currentNpuRunText: formatDurationMs(curNpu.npuRunMs),
     ...counts,

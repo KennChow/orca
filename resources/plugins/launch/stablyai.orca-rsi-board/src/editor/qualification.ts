@@ -15,9 +15,23 @@ function fmtNum(val: number, unit?: string): string {
   return unit ? `${s} ${unit}` : s
 }
 
-function findGuardViolation(board: BoardData, headExp: BoardExperiment | null): string | null {
+function fmtGap(val: number, unit?: string): string {
+  const abs = Math.abs(val)
+  const s =
+    abs > 0 && abs < 0.01
+      ? Number(val.toFixed(6)).toString()
+      : Number.isInteger(val)
+        ? String(val)
+        : Number(val.toFixed(2)).toString()
+  return unit ? `${s} ${unit}` : s
+}
+
+function findGuardViolation(board: BoardData, headExp: BoardExperiment | null): {
+  violation: string | null
+  evaluatedLive: boolean
+} {
   if (!headExp) {
-    return null
+    return { violation: null, evaluatedLive: false }
   }
   const guards = Array.isArray(board.scenario?.guards) ? board.scenario.guards : []
   if (guards.length > 0 && headExp.recomputedMetrics) {
@@ -32,33 +46,110 @@ function findGuardViolation(board: BoardData, headExp: BoardExperiment | null): 
       }
       const label = g.name || key
       if (typeof g.max === 'number' && val > g.max) {
-        return `${label} ${fmtNum(val, g.unit)}，超过 ${fmtNum(g.max, g.unit)} 上限`
+        return { violation: `${label} ${fmtNum(val, g.unit)}，超过 ${fmtNum(g.max, g.unit)} 上限`, evaluatedLive: true }
       }
       if (typeof g.min === 'number' && val < g.min) {
-        return `${label} ${fmtNum(val, g.unit)}，低于 ${fmtNum(g.min, g.unit)} 下限`
+        return { violation: `${label} ${fmtNum(val, g.unit)}，低于 ${fmtNum(g.min, g.unit)} 下限`, evaluatedLive: true }
       }
     }
+    // Current scenario guards exist and all passed — NEVER resurface stale historical guardResults!
+    return { violation: null, evaluatedLive: true }
   }
   const failedRecorded = (headExp.guardResults ?? []).find((gr) => !gr.passed)
   if (failedRecorded) {
-    const spec = guards.find((g) => (g.key || g.metric) === failedRecorded.metric)
-    const unit = spec?.unit
     const label = failedRecorded.name || failedRecorded.metric
-    const valStr = typeof failedRecorded.value === 'number' ? fmtNum(failedRecorded.value, unit) : '--'
+    const valStr = typeof failedRecorded.value === 'number' ? fmtNum(failedRecorded.value) : '--'
     if (typeof failedRecorded.max === 'number') {
-      return `${label} ${valStr}，超过 ${fmtNum(failedRecorded.max, unit)} 上限`
+      return { violation: `${label} ${valStr}，超过 ${fmtNum(failedRecorded.max)} 上限`, evaluatedLive: false }
     }
     if (typeof failedRecorded.min === 'number') {
-      return `${label} ${valStr}，低于 ${fmtNum(failedRecorded.min, unit)} 下限`
+      return { violation: `${label} ${valStr}，低于 ${fmtNum(failedRecorded.min)} 下限`, evaluatedLive: false }
     }
-    return `${label} 未满足约束`
+    return { violation: `${label} 未满足约束`, evaluatedLive: false }
   }
-  return null
+  return { violation: null, evaluatedLive: false }
+}
+
+function findAccuracyViolation(board: BoardData, headExp: BoardExperiment | null): {
+  violation: string | null
+  evaluatedLive: boolean
+} {
+  const pol = board.scenario?.accuracyPolicy
+  if (!pol || !headExp) {
+    return { violation: null, evaluatedLive: false }
+  }
+  const det = headExp.accuracyDetail
+  if (!det) {
+    return { violation: headExp.accuracyPassed === false ? '精度核验未通过' : null, evaluatedLive: false }
+  }
+  const checks = Array.isArray(det.checks) ? det.checks : []
+  const getCheckNum = (k: string): number | null => {
+    const v = checks.find((c) => c.check === k)?.value
+    return typeof v === 'number' && Number.isFinite(v) ? v : null
+  }
+  const correctCount = typeof det.correctCount === 'number' ? det.correctCount : getCheckNum('correct_count')
+  const errorCount = typeof det.errorCount === 'number' ? det.errorCount : getCheckNum('error_count')
+  const samplesCount = typeof det.samplesCount === 'number' ? det.samplesCount : null
+  const correctRate =
+    typeof det.correctRate === 'number'
+      ? det.correctRate
+      : getCheckNum('correct_rate') ??
+        (typeof correctCount === 'number' && typeof samplesCount === 'number' && samplesCount > 0
+          ? correctCount / samplesCount
+          : null)
+  if (typeof pol.min_correct === 'number' && (correctCount === null || correctCount < pol.min_correct)) {
+    return {
+      violation: `精度答对 ${correctCount ?? '--'} 题，低于 ${pol.min_correct} 题下限`,
+      evaluatedLive: true
+    }
+  }
+  if (typeof pol.min === 'number' && (correctRate === null || correctRate < pol.min)) {
+    const gotPct = correctRate !== null ? `${Number((correctRate * 100).toFixed(2))}%` : '--'
+    const minPct = `${Number((pol.min * 100).toFixed(2))}%`
+    return { violation: `精度正确率 ${gotPct}，低于 ${minPct} 下限`, evaluatedLive: true }
+  }
+  if (typeof pol.max_errors === 'number' && (errorCount === null || errorCount > pol.max_errors)) {
+    return {
+      violation: `精度异常 ${errorCount ?? '--'} 次，超过 ${pol.max_errors} 次上限`,
+      evaluatedLive: true
+    }
+  }
+  return { violation: null, evaluatedLive: true }
+}
+
+function formatTargetStatusText(
+  pm: NonNullable<NonNullable<BoardData['mainline']>['primaryMetric']>,
+  rawGap: number | null,
+  targetProgressPct: number | null,
+  targetMet: boolean,
+  metricReachedTarget: boolean,
+  rankingQualified: boolean,
+  guardViolationText: string | null
+): string {
+  if (typeof pm.target !== 'number') {
+    return guardViolationText ? `${guardViolationText}（未满足约束）` : ''
+  }
+  if (targetMet) {
+    return '已达目标'
+  }
+  if (metricReachedTarget && !rankingQualified) {
+    return guardViolationText
+      ? `${pm.name || '主指标'}已达目标，但 ${guardViolationText}（未达标）`
+      : `${pm.name || '主指标'}已达目标，但未满足实验约束（未达标）`
+  }
+  if (guardViolationText) {
+    return `${guardViolationText}（未满足约束）`
+  }
+  if (rawGap !== null && rawGap > 0) {
+    const pctSuffix = targetProgressPct !== null ? `（已缩小差距 ${targetProgressPct}%）` : ''
+    return `距目标差 ${fmtGap(rawGap, pm.unit)}${pctSuffix}`
+  }
+  return ''
 }
 
 export function evaluateMainlineQualification(
   board: BoardData,
-  targetGap: number | null,
+  rawTargetGap: number | null,
   targetProgressPct: number | null
 ): MainlineQualification {
   const history = Array.isArray(board.mainline?.history) ? board.mainline.history : []
@@ -80,29 +171,36 @@ export function evaluateMainlineQualification(
   const headExp = headEntry?.experimentId
     ? (board.experiments ?? []).find((e) => e.id === headEntry.experimentId) ?? null
     : null
-  const guardViolationText = findGuardViolation(board, headExp)
-  const rankingQualified = !guardViolationText && headExp?.verdicts?.ranking_qualified !== false
-  const metricReachedTarget = typeof pm.target === 'number' && targetGap !== null && targetGap <= 0
-  const backendAllowsTargetMet = headExp?.verdicts ? headExp.verdicts.ranking_qualified !== false : true
-  const targetMet = Boolean(rankingQualified && backendAllowsTargetMet && metricReachedTarget)
-
-  let targetStatusText = ''
-  if (typeof pm.target === 'number') {
-    if (targetMet) {
-      targetStatusText = '已达目标'
-    } else if (metricReachedTarget && !rankingQualified) {
-      targetStatusText = guardViolationText
-        ? `${pm.name || '主指标'}已达目标，但 ${guardViolationText}（未达标）`
-        : `${pm.name || '主指标'}已达目标，但未满足实验约束（未达标）`
-    } else if (guardViolationText) {
-      targetStatusText = `${guardViolationText}（未满足约束）`
-    } else if (targetGap !== null && targetGap > 0) {
-      const pctSuffix = targetProgressPct !== null ? `（已缩小差距 ${targetProgressPct}%）` : ''
-      targetStatusText = `距目标差 ${fmtNum(targetGap, pm.unit)}${pctSuffix}`
+  const metricReachedTarget = typeof pm.target === 'number' && rawTargetGap !== null && rawTargetGap <= 0
+  if (headExp?.staleContract) {
+    return {
+      hasValidMainline,
+      rankingQualified: false,
+      metricReachedTarget,
+      targetMet: false,
+      guardViolationText: '当前主线基于旧实验规则，待按现行口径确认',
+      targetStatusText: '旧规则结果，待按现行口径确认'
     }
-  } else if (guardViolationText) {
-    targetStatusText = `${guardViolationText}（未满足约束）`
   }
+  const guardCheck = findGuardViolation(board, headExp)
+  const accCheck = findAccuracyViolation(board, headExp)
+  const guardViolationText = guardCheck.violation ?? accCheck.violation
+  const liveEvaluated = guardCheck.evaluatedLive || accCheck.evaluatedLive
+  const rankingQualified = guardViolationText
+    ? false
+    : liveEvaluated
+      ? accCheck.evaluatedLive || headExp?.accuracyPassed !== false
+      : headExp?.verdicts?.ranking_qualified !== false
+  const targetMet = Boolean(rankingQualified && metricReachedTarget)
+  const targetStatusText = formatTargetStatusText(
+    pm,
+    rawTargetGap,
+    targetProgressPct,
+    targetMet,
+    metricReachedTarget,
+    rankingQualified,
+    guardViolationText
+  )
 
   return {
     hasValidMainline,
