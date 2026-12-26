@@ -1,0 +1,16 @@
+id: new-serving-exp
+card_version: 1
+title: 单卡试点环境在线推理优化实验
+env: a5-vllm-ascend
+source: {repo: /path/to/engine-repo, commit: 0000000000000000000000000000000000000000}
+model: {weights: /path/to/model-weights, dtype: bf16, served_name: target-model}
+devices: 1
+workload: {input_tokens: 2048, output_tokens: 512, concurrency: 16, requests: 32, warmups: 2}
+metric: {primary: output_throughput, name: 输出吞吐, unit: tok/s, direction: maximize, target: 2000}
+guards: [{metric: latency_p90_ms, name: P90 延迟护栏, unit: ms, direction: minimize, max: 20}]
+secondary_metrics: [{metric: latency_mean_ms, name: 平均延迟, unit: ms, direction: minimize}]
+accuracy: {suite: accuracy-smoke-v1, min: 0.9, max_errors: 0}
+tunable: [推理服务启动参数, 调度参数, 推理引擎源码]
+frozen: [模型权重, 精度格式, 冻结压测负载, 卡数]
+budget: {wall_hours: 24, npu_jobs: 40}
+notes: 请填写本次单卡试点环境的背景、已知瓶颈与禁止事项；确认冻结后交由 Coordinator 写入账本并生成 TEAM_CHARTER.md。

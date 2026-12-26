@@ -1,0 +1,96 @@
+{
+  "manifestVersion": 2,
+  "id": "orca-rsi-board",
+  "publisher": "stablyai",
+  "name": "RSI Optimization Board",
+  "version": "1.0.0",
+  "description": "通用 RSI / Serving 多 Bot 调优动态看板：右侧栏面板、*.serving-board.json / *.rsi-board.json 宽屏看板、experiment.yaml 实验卡表单编辑器、多轨道/知识源统计、群聊一键跳回与账本文件监听。",
+  "engines": {
+    "orca": ">=1.4.324"
+  },
+  "execution": "trusted-worker",
+  "pluginApi": 1,
+  "main": "src/worker.ts",
+  "contributes": {
+    "panels": [
+      {
+        "id": "sidebar",
+        "title": "RSI 看板",
+        "icon": "gauge",
+        "entry": "src/sidebar.html",
+        "ui": "html"
+      }
+    ],
+    "customEditors": [
+      {
+        "id": "board-editor",
+        "title": "RSI 看板",
+        "extensions": [
+          ".serving-board.json",
+          ".rsi-board.json"
+        ],
+        "entry": "src/editor/main.ts",
+        "priority": "default",
+        "contentKind": "text",
+        "frame": "isolated"
+      },
+      {
+        "id": "experiment-card-editor",
+        "title": "RSI 实验卡",
+        "extensions": [
+          ".serving-experiment.yaml",
+          ".rsi-experiment.yaml"
+        ],
+        "filenames": [
+          "experiment.yaml"
+        ],
+        "entry": "src/card-editor/main.ts",
+        "priority": "default",
+        "contentKind": "text",
+        "frame": "isolated"
+      }
+    ],
+    "newFiles": [
+      {
+        "id": "rsi-experiment-card",
+        "title": "新建 RSI 实验卡",
+        "extension": ".serving-experiment.yaml",
+        "template": "templates/experiment-card.serving-experiment.yaml"
+      }
+    ],
+    "commands": [
+      {
+        "id": "refresh",
+        "title": "RSI Board: Refresh Ledger Snapshot",
+        "when": "global"
+      }
+    ],
+    "statusBarItems": [
+      {
+        "id": "status",
+        "text": "RSI 看板",
+        "icon": "gauge",
+        "tone": "neutral",
+        "tooltip": "RSI 多 Bot 优化看板，点击刷新",
+        "command": "refresh"
+      }
+    ],
+    "settings": [
+      {
+        "key": "boardPath",
+        "title": "Board Snapshot Path",
+        "description": "本地 *.serving-board.json 或 *.rsi-board.json 快照路径，由插件 Worker 监听并推送给侧栏面板。",
+        "type": "string",
+        "default": ""
+      }
+    ]
+  },
+  "capabilities": [
+    {
+      "kind": "settings:own"
+    },
+    {
+      "kind": "bot-groups:read"
+    }
+  ]
+}
