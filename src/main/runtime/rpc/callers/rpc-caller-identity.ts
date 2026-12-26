@@ -3,8 +3,9 @@
 import { CLI_AGENT_CALLER_CLIENT_CAPABILITY } from '../../../../shared/remote-runtime/cli-agent-caller-capability'
 
 export type RpcCallerIdentity =
-  /** The `orca` CLI over the runtime socket, and the in-process bridges that relay it. */
-  | { kind: 'local-cli' }
+  /** The `orca` CLI over the runtime socket, and the in-process bridges that relay it.
+   *  `owner`: true when invoked directly by the local host owner outside any bot or agent session. */
+  | { kind: 'local-cli'; owner?: true }
   /** All local IPC windows share identity across reload and app restart. */
   | { kind: 'desktop' }
   /** A paired phone or remote desktop, by its device subject, which survives credential rotation.
@@ -14,6 +15,13 @@ export type RpcCallerIdentity =
 export const DESKTOP_RPC_CALLER: RpcCallerIdentity = { kind: 'desktop' }
 /** Stamped by the owner-token runtime socket, which only the local `orca` CLI holds. */
 export const LOCAL_CLI_RPC_CALLER: RpcCallerIdentity = { kind: 'local-cli' }
+/** Stamped by the local runtime socket for a direct owner shell CLI outside any agent/bot session. */
+export const LOCAL_OWNER_CLI_RPC_CALLER: RpcCallerIdentity = { kind: 'local-cli', owner: true }
+
+/** Direct local host owner CLI, never an agent/bot session or paired CLI. */
+export function isLocalOwnerCliCaller(caller: RpcCallerIdentity | undefined): boolean {
+  return caller?.kind === 'local-cli' && caller.owner === true
+}
 
 /** The orca CLI agents run, on this host or over a device's pairing; people's windows and phones are not. */
 export function isAgentRpcCaller(caller: RpcCallerIdentity | undefined): boolean {

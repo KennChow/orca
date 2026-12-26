@@ -2,6 +2,7 @@ import type { CommandSpec } from '../discovery/command-spec'
 import { CLI_GLOBAL_FLAGS as GLOBAL_FLAGS } from '../../shared/cli/cli-argument-boundary'
 import { BOT_REPLY_COMMAND_SPEC } from './bot-reply'
 import { BOT_CHATS_CLOSE_COMMAND_SPEC } from './bot-chats-close'
+import { BOT_GROUP_COMMAND_SPECS } from './bot-group'
 
 const BOT_NOTES = ['A bot lives on the computer that runs the command, in ~/.orca/bots/<folder>.']
 
@@ -9,9 +10,9 @@ export const BOT_COMMAND_SPECS: CommandSpec[] = [
   {
     path: ['bot', 'create'],
     summary:
-      'Propose a new bot to your owner as a card in your chat; it is created only when they accept',
+      'Create a bot directly (local owner CLI) or propose one to your owner as a chat card (--offer)',
     usage:
-      'orca bot create --offer --name <name> --purpose <one sentence> [--on <saved Orca server>] [--template <id>] [--agent <agent>] [--model <id>] [--effort <level>] [--watches <text>] [--does <text>] [--reports <text>] [--worktree <selector>]... [--json]',
+      'orca bot create --name <name> [--agent <agent>] [--model <id>] [--effort <level>] [--skill-project <repo>]... [--soul-file <path>] [--no-kickoff] [--json]\n       orca bot create --offer --name <name> --purpose <one sentence> [--on <saved Orca server>] [--template <id>] [--agent <agent>] [--model <id>] [--effort <level>] [--watches <text>] [--does <text>] [--reports <text>] [--worktree <selector>]... [--json]',
     allowedFlags: [
       ...GLOBAL_FLAGS,
       'name',
@@ -25,12 +26,16 @@ export const BOT_COMMAND_SPECS: CommandSpec[] = [
       'watches',
       'does',
       'reports',
-      'worktree'
+      'worktree',
+      'skill-project',
+      'soul-file',
+      'no-kickoff'
     ],
-    repeatableFlags: ['worktree'],
-    booleanFlags: ['offer'],
+    repeatableFlags: ['worktree', 'skill-project'],
+    booleanFlags: ['offer', 'no-kickoff'],
     notes: [
-      "Run it from a bot's chat when your owner asks for a new bot, or work fits no bot `orca bot list` shows. Nothing is created until they press Create bot (or Edit it first).",
+      'Outside any bot/agent session, the host owner can omit --offer to create a local bot directly, optionally seeding SOUL.md via --soul-file, linking --skill-project repos, and skipping the first-run greeting with --no-kickoff.',
+      "From a bot's chat, pass --offer when your owner asks for a new bot, or work fits no bot `orca bot list` shows. Nothing is created until they press Create bot (or Edit it first).",
       '--on names the saved Orca server where the bot would live. Omit it to propose a bot on this chat’s computer. --environment still selects the runtime receiving the command. A remote offer requires remote creation support to accept and cannot include --worktree.',
       '--purpose becomes the first line of its SOUL.md, written before its first turn; it starts by reading and reporting only. --template takes a built-in template id (pr-review, release, support…; a wrong id lists them all) and fills --name, --purpose, --watches, --does and --reports when you leave them out.',
       "--worktree takes id:<id> or name:<workspace name>, as `orca worktree ps` shows them; the new bot's first turn takes each over. Repeat it for several. Prefer the id: a name found only on a paired server is refused if another one shares it or cannot be read.",
@@ -52,17 +57,31 @@ export const BOT_COMMAND_SPECS: CommandSpec[] = [
   {
     path: ['bot', 'set'],
     summary:
-      'Set an existing bot’s default agent, model, or reasoning effort for future chats and automations',
+      'Set an existing bot’s default agent, model, reasoning effort, or linked skill projects',
     usage:
-      'orca bot set --bot <name> [--agent <agent>] [--model <id|default>] [--effort <level|default>] [--json]',
-    allowedFlags: [...GLOBAL_FLAGS, 'bot', 'agent', 'model', 'effort'],
+      'orca bot set --bot <name> [--agent <agent>] [--model <id|default>] [--effort <level|default>] [--skill-project <repo>...] [--add-skill-project <repo>...] [--rm-skill-project <repo>...] [--clear-skill-projects] [--json]',
+    allowedFlags: [
+      ...GLOBAL_FLAGS,
+      'bot',
+      'agent',
+      'model',
+      'effort',
+      'skill-project',
+      'add-skill-project',
+      'rm-skill-project',
+      'clear-skill-projects'
+    ],
+    repeatableFlags: ['skill-project', 'add-skill-project', 'rm-skill-project'],
+    booleanFlags: ['clear-skill-projects'],
     notes: [
-      'Pass --agent, --model, --effort, or a combination. A choice you leave out keeps its current value unless --agent switches to another agent (which clears the old agent’s model and options) or --model switches to a model that does not support the saved effort (which clears that effort).',
+      'Pass --agent, --model, --effort, skill-project flags, or a combination. A choice you leave out keeps its current value unless --agent switches to another agent (which clears the old agent’s model and options) or --model switches to a model that does not support the saved effort (which clears that effort).',
       'Pass --model default to reset the saved model and options back to defaults (applying any --effort passed in the same call), or --effort default to clear only the saved effort.',
+      'Pass --skill-project <repo> (repeatable, by repo id, path, or name) to replace linked skill projects, --add-skill-project / --rm-skill-project to adjust them incrementally, or --clear-skill-projects to unlink all.',
       'The bot’s host validates the target agent, model, and effort before saving. Use `orca agent models --agent <agent>` to list valid model IDs.',
       'Changes the bot’s default agent, model, or reasoning effort for future chats and automations. On hosts that sync bot settings to open chats, chats using the bot’s defaults also switch on their next turn.'
     ]
   },
+  ...BOT_GROUP_COMMAND_SPECS,
   {
     path: ['bot', 'chats'],
     summary:
