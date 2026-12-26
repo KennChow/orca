@@ -5,6 +5,11 @@ import type {
 import { detectLanguage } from '../../../../../shared/editor-language/editor-language-detect'
 import { dispatchAppCommand } from '@/lib/app-commands/app-command-dispatch'
 import { openBotHome, readBots, readBotsEnabled } from '@/lib/bot-catalog'
+import { openBotGroup, roomTab } from '@/lib/bot-group-catalog'
+import { readBotGroupsOnHost } from '@/lib/bot-group-catalog-snapshot'
+import { refreshBotHostGroups } from '@/lib/bot-group-list'
+import { writeNativeChatViewMemory } from '@/components/native-chat/pane/ownership/native-chat-view-memory'
+import { LOCAL_EXECUTION_HOST_ID } from '#shared/execution-host/execution-host'
 import { findBotByWorkspace } from '@/lib/bots/workspaces/bot-workspace'
 import { activateAndRevealFolderWorkspaceWithOutcome } from '@/lib/workspace/activation/worktree-activation'
 import { useAppStore } from '@/store'
@@ -122,4 +127,37 @@ export function runBuiltInAction(
   return dispatchAppCommand(request.action, 'plugin-host')
     ? { requestId: request.requestId, ok: true }
     : fail(request.requestId, 'action_unavailable', `${request.action} cannot run in this view.`)
+}
+
+export async function openBotGroupMessage(
+  request: Extract<PluginViewRequest, { kind: 'open-bot-group-message' }>
+): Promise<PluginViewReply> {
+  const { requestId, groupId, threadId, messageId, sequence } = request
+  let group = readBotGroupsOnHost(LOCAL_EXECUTION_HOST_ID)?.find((entry) => entry.id === groupId)
+  if (!group) {
+    await refreshBotHostGroups(LOCAL_EXECUTION_HOST_ID)
+    group = readBotGroupsOnHost(LOCAL_EXECUTION_HOST_ID)?.find((entry) => entry.id === groupId)
+  }
+  if (!group) {
+    return fail(requestId, 'bot_group_not_found', `This window does not list bot group ${groupId}.`)
+  }
+  const openedRoomId = await openBotGroup(group, threadId)
+  if (!openedRoomId) {
+    return fail(requestId, 'action_failed', 'Could not open that bot group room.')
+  }
+  if (messageId !== undefined || sequence !== undefined) {
+    const tab = roomTab(useAppStore.getState(), group, openedRoomId)
+    if (tab) {
+      writeNativeChatViewMemory(
+        { tabId: tab.id, worktreeId: tab.worktreeId },
+        'bot-group-jump-to-message',
+        {
+          ...(messageId ? { messageId } : {}),
+          ...(sequence !== undefined ? { sequence } : {}),
+          nonce: Date.now()
+        }
+      )
+    }
+  }
+  return { requestId, ok: true }
 }
