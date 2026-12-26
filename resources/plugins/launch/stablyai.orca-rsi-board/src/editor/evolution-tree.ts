@@ -189,27 +189,50 @@ function renderProposalRow(
     rightBadge = getRootCauseLabel(prop.rootCause, board)
   }
 
-  // Keep experiment IDs (e.g. E-006 / E-010/E-011) at the front so they are NEVER truncated; actionTag appears once in rightBadge
-  const displayTitle =
+  const badgeReserve = Math.min(168, rightBadge.length * 9.5 + 20)
+  let titleStartX = rowStartX + 52
+  if (isRetestAttempt && item.attemptExpIds) {
+    // Dedicated non-truncated monospace slot for experiment IDs (e.g. E-006 / E-010/E-011)
+    g.append(
+      svgEl(
+        'text',
+        {
+          x: titleStartX,
+          y: midY + 4,
+          fill: 'var(--orca-foreground, #e6e8ec)',
+          'font-size': 10,
+          'font-weight': 600,
+          'font-family': 'var(--orca-font-mono, ui-monospace, monospace)'
+        },
+        item.attemptExpIds
+      )
+    )
+    titleStartX += item.attemptExpIds.length * 6.4 + 8
+  }
+
+  const rawTitle =
     isRetestAttempt && item.attemptExpIds
-      ? `${item.attemptExpIds} · ${prop.title || ''}`
+      ? prop.title || ''
       : isRetestAttempt && retestLabel
         ? `${retestLabel} · ${prop.title || ''}`
         : prop.title || ''
-  const badgeReserve = Math.min(168, rightBadge.length * 9.5 + 20)
-  const titleAvailPx = Math.max(60, rowW - 56 - badgeReserve)
-  const maxChars = Math.max(8, Math.floor(titleAvailPx / 10.5))
+  const titleAvailPx = rowStartX + rowW - badgeReserve - titleStartX - 6
+  if (titleAvailPx >= 28 && rawTitle) {
+    const maxChars = Math.max(3, Math.floor(titleAvailPx / 10.5))
+    g.append(
+      svgEl(
+        'text',
+        {
+          x: titleStartX,
+          y: midY + 4,
+          fill: isRetestAttempt ? 'var(--orca-muted-foreground, #8b93a1)' : 'var(--orca-foreground, #e6e8ec)',
+          'font-size': 11
+        },
+        truncateText(rawTitle, maxChars)
+      )
+    )
+  }
   g.append(
-    svgEl(
-      'text',
-      {
-        x: rowStartX + 52,
-        y: midY + 4,
-        fill: 'var(--orca-foreground, #e6e8ec)',
-        'font-size': 11
-      },
-      truncateText(displayTitle, maxChars)
-    ),
     svgEl(
       'text',
       {

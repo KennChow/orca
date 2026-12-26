@@ -2,6 +2,7 @@
 import { getExperimentKindLabel, getJobStateLabel } from '../labels'
 import type { BoardData } from '../protocol'
 import { formatDurationMs } from './metrics'
+import type { MainlineQualification } from './qualification'
 
 export type BoardInsight = {
   level: 'danger' | 'warn' | 'info'
@@ -26,6 +27,7 @@ export type BuildInsightParams = {
   historicalExperiments: number
   historicalValidExperiments: number
   hasBaseline: boolean
+  qualification: MainlineQualification
 }
 
 function buildBaselineWaitingInsight(board: BoardData): BoardInsight {
@@ -96,6 +98,17 @@ export function buildInsight(board: BoardData, params: BuildInsightParams): Boar
   }
   if (!params.hasBaseline) {
     return buildBaselineWaitingInsight(board)
+  }
+  if (!params.qualification.rankingQualified) {
+    const pmName = board.mainline?.primaryMetric?.name || '主指标'
+    const reason = params.qualification.guardViolationText || '排名约束核验未通过'
+    return {
+      level: 'warn',
+      title: '未满足实验约束',
+      message: params.qualification.metricReachedTarget
+        ? `${pmName}已达到目标，但 ${reason}，实验尚未达标。`
+        : `当前主线 ${board.mainline?.version || 'V0'} 未满足现行约束（${reason}），请核查限制或重新测量。`
+    }
   }
   if (params.unlockCandidateIds.length > 0) {
     return {

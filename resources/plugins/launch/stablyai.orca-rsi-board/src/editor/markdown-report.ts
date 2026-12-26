@@ -84,7 +84,7 @@ export function buildBoardMarkdownReport(board: BoardData, trackName = 'main'): 
       : ''
   const targetText =
     pm && typeof pm.target === 'number'
-      ? ` · 目标 ${fmtMetricVal(pm.target, pm.unit)}${analytics.targetGap !== null && analytics.targetGap > 0 ? `（还差 ${fmtMetricVal(analytics.targetGap, pm.unit)}）` : ''}`
+      ? ` · 目标 ${fmtMetricVal(pm.target, pm.unit)}${analytics.qualification.targetStatusText ? `（${analytics.qualification.targetStatusText}）` : ''}`
       : ''
   lines.push(
     `- **当前主线**：${board.mainline?.version || 'V0'} · ${pm?.name || '主指标'} ${fmtMetricVal(pm?.value, pm?.unit)}${deltaText}${targetText}`
