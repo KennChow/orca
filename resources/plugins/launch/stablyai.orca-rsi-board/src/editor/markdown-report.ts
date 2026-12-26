@@ -89,10 +89,12 @@ export function buildBoardMarkdownReport(board: BoardData, trackName = 'main'): 
   lines.push(
     `- **当前主线**：${board.mainline?.version || 'V0'} · ${pm?.name || '主指标'} ${fmtMetricVal(pm?.value, pm?.unit)}${deltaText}${targetText}`
   )
-  const shareText =
-    analytics.npuQueueSharePct !== null ? `（排队占比 ${analytics.npuQueueSharePct}%）` : ''
+  const npuText =
+    analytics.historicalExperiments > 0
+      ? `当期 NPU 运行 ${analytics.currentNpuRunText} / 排队 ${analytics.currentNpuQueueText}${analytics.currentNpuQueueSharePct !== null ? `（排队占比 ${analytics.currentNpuQueueSharePct}%）` : ''} · 历史累计 运行 ${analytics.npuRunText} / 排队 ${analytics.npuQueueText}`
+      : `NPU 运行 ${analytics.npuRunText} / 排队 ${analytics.npuQueueText}${analytics.npuQueueSharePct !== null ? `（排队占比 ${analytics.npuQueueSharePct}%）` : ''}`
   lines.push(
-    `- **历时与作业**：实验历时 ${analytics.wallElapsedText} · ${formatExperimentBreakdown(analytics)} · NPU 运行 ${analytics.npuRunText} / 排队 ${analytics.npuQueueText}${shareText}`
+    `- **历时与作业**：实验历时 ${analytics.wallElapsedText} · ${formatExperimentBreakdown(analytics)} · ${npuText}`
   )
   lines.push(`- **${analytics.insight.title}**：${analytics.insight.message}`, '')
 

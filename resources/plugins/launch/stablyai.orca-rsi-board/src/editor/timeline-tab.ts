@@ -86,12 +86,13 @@ function renderKpiStrip(board: BoardData, analytics: BoardAnalytics): HTMLElemen
     analytics.npuMeasuredJobCount > 0 && analytics.npuMeasuredJobCount < analytics.totalExperiments
       ? ` · ${analytics.npuMeasuredJobCount}/${analytics.totalExperiments} 作业含时长`
       : ''
+  const hasHistorical = analytics.historicalExperiments > 0
   const histNpuNote =
-    isPostResetEmpty && (analytics.npuRunMs > 0 || analytics.npuQueueMs > 0)
+    hasHistorical && (analytics.npuRunMs > 0 || analytics.npuQueueMs > 0)
       ? ` · 历史累计 运行 ${analytics.npuRunText} / 排队 ${analytics.npuQueueText}`
       : ''
   const expBreakdown = `${formatExperimentBreakdown(analytics)}${histNpuNote}${covNote} · ${jobLabel}`
-  const npuHead = isPostResetEmpty
+  const npuHead = hasHistorical
     ? analytics.currentNpuRunMs > 0 || analytics.currentNpuQueueMs > 0
       ? `当期 运行 ${analytics.currentNpuRunText} / 排队 ${analytics.currentNpuQueueText}`
       : '当期尚未测量'
@@ -104,7 +105,7 @@ function renderKpiStrip(board: BoardData, analytics: BoardAnalytics): HTMLElemen
   const phaseSub = pb.hasData
     ? `事件间隔估算：讨论 ${pb.discussPct}% · NPU ${pb.npuPct}% · 复测 ${pb.reviewPct}%`
     : `已采纳版本 ${analytics.adoptedVersionCount} · ${analytics.topicCount} 个议题`
-  addKpi('平均每版本', analytics.avgVersionText, phaseSub)
+  addKpi('相邻主线平均间隔', analytics.avgVersionText, phaseSub)
   return kpis
 }
 

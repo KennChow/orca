@@ -162,7 +162,11 @@ export type BoardAccuracyCheck = {
 export type BoardAccuracyDetail = {
   suite?: string
   file?: string
+  datasetSha256?: string | null
   samplesCount?: number | null
+  correctCount?: number | null
+  errorCount?: number | null
+  correctRate?: number | null
   passed?: boolean
   checks?: BoardAccuracyCheck[]
 }
@@ -184,6 +188,7 @@ export type BoardExperiment = {
   accuracyDetail?: BoardAccuracyDetail | null
   guardResults?: BoardGuardResult[]
   cardVersion?: number
+  ruleVersion?: number
   staleContract?: boolean
   verdicts?: {
     search_valid: boolean
@@ -263,6 +268,7 @@ export type BoardData = {
     constraints?: string[]
     guards?: { key?: string; metric?: string; name?: string; unit?: string; min?: number | null; max?: number | null }[]
     accuracyPolicy?: { suite?: string; min?: number; min_correct?: number; max_errors?: number } | null
+    ruleVersion?: number
     primaryMetricKey?: string | null
     primaryMetricSpec?: Partial<BoardMetricSlot> | null
     secondaryMetricSpecs?: Partial<BoardMetricSlot>[]

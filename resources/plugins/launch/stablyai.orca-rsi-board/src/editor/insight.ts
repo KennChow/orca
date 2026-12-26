@@ -17,6 +17,8 @@ export type BuildInsightParams = {
   npuQueueMs: number
   npuRunMs: number
   totalNpuMs: number
+  historicalNpuQueueMs?: number
+  historicalNpuRunMs?: number
   unresolvedUnrecordedCount: number
   validExperiments: number
   qualifiedExperiments: number
@@ -87,6 +89,39 @@ function buildBaselineWaitingInsight(board: BoardData): BoardInsight {
   }
 }
 
+function buildNormalProgressInsight(board: BoardData, params: BuildInsightParams): BoardInsight {
+  const scopePrefix = params.historicalExperiments > 0 ? '当期 ' : ''
+  const histNpuTotal = (params.historicalNpuRunMs ?? 0) + (params.historicalNpuQueueMs ?? 0)
+  const histNpuNote =
+    params.historicalExperiments > 0 && histNpuTotal > 0
+      ? `；历史累计 运行 ${formatDurationMs(params.historicalNpuRunMs)} / 排队 ${formatDurationMs(params.historicalNpuQueueMs)}`
+      : ''
+  const npuSummary =
+    params.totalNpuMs > 0
+      ? `${scopePrefix}NPU 运行 ${formatDurationMs(params.npuRunMs)} / 排队 ${formatDurationMs(params.npuQueueMs)}（排队占比 ${params.npuQueueSharePct ?? 0}%）${histNpuNote}`
+      : `${scopePrefix}尚无 NPU 运行耗时记录${histNpuNote}`
+  const failSuffix = [
+    params.failedExperiments > 0 ? `失败 ${params.failedExperiments} 次` : null,
+    params.cancelledExperiments > 0 ? `取消 ${params.cancelledExperiments} 次` : null
+  ]
+    .filter(Boolean)
+    .join('、')
+  const validSummary =
+    params.validExperiments !== params.qualifiedExperiments
+      ? `测量有效 ${params.validExperiments} 次（满足约束 ${params.qualifiedExperiments} 次、达标 ${params.targetMetExperiments} 次）`
+      : `校验通过 ${params.validExperiments} 次`
+  const histNote =
+    params.historicalExperiments > 0
+      ? `，历史归档 ${params.historicalExperiments} 次（通过 ${params.historicalValidExperiments} 次）`
+      : ''
+  const tailNote = failSuffix ? `，${failSuffix}` : ''
+  return {
+    level: 'info',
+    title: '实验进展正常',
+    message: `主线位于 ${board.mainline?.version || 'V0'}，${validSummary}（无效 ${params.invalidExperiments} 次${tailNote}）${histNote}，${npuSummary}。`
+  }
+}
+
 export function buildInsight(board: BoardData, params: BuildInsightParams): BoardInsight {
   const activeState = board.activeJob?.state ?? 'idle'
   if (activeState === 'blocked') {
@@ -126,9 +161,10 @@ export function buildInsight(board: BoardData, params: BuildInsightParams): Boar
   }
   if (activeState === 'queued' || (params.npuQueueSharePct !== null && params.npuQueueSharePct >= 40)) {
     const parts: string[] = []
+    const scopePrefix = params.historicalExperiments > 0 ? '当期 ' : ''
     if (params.npuQueueSharePct !== null) {
       parts.push(
-        `NPU 排队占实测总耗时 ${params.npuQueueSharePct}%（排队 ${formatDurationMs(params.npuQueueMs)} / 运行 ${formatDurationMs(params.npuRunMs)}）`
+        `${scopePrefix}NPU 排队占实测总耗时 ${params.npuQueueSharePct}%（排队 ${formatDurationMs(params.npuQueueMs)} / 运行 ${formatDurationMs(params.npuRunMs)}）`
       )
     }
     if (activeState === 'queued' || activeState === 'running') {
@@ -150,28 +186,5 @@ export function buildInsight(board: BoardData, params: BuildInsightParams): Boar
       message: `有 ${params.unresolvedUnrecordedCount} 条群内提到的结论尚未写入账本，请在提案页点击“未入账结论”补充编号与依据。`
     }
   }
-  const npuSummary =
-    params.totalNpuMs > 0
-      ? `NPU 运行 ${formatDurationMs(params.npuRunMs)} / 排队 ${formatDurationMs(params.npuQueueMs)}（排队占比 ${params.npuQueueSharePct ?? 0}%）`
-      : '尚无 NPU 运行耗时记录'
-  const failSuffix = [
-    params.failedExperiments > 0 ? `失败 ${params.failedExperiments} 次` : null,
-    params.cancelledExperiments > 0 ? `取消 ${params.cancelledExperiments} 次` : null
-  ]
-    .filter(Boolean)
-    .join('、')
-  const validSummary =
-    params.validExperiments !== params.qualifiedExperiments
-      ? `测量有效 ${params.validExperiments} 次（满足约束 ${params.qualifiedExperiments} 次、达标 ${params.targetMetExperiments} 次）`
-      : `校验通过 ${params.validExperiments} 次`
-  const histNote =
-    params.historicalExperiments > 0
-      ? `，历史归档 ${params.historicalExperiments} 次（通过 ${params.historicalValidExperiments} 次）`
-      : ''
-  const tailNote = failSuffix ? `，${failSuffix}` : ''
-  return {
-    level: 'info',
-    title: '实验进展正常',
-    message: `主线位于 ${board.mainline?.version || 'V0'}，${validSummary}（无效 ${params.invalidExperiments} 次${tailNote}）${histNote}，${npuSummary}。`
-  }
+  return buildNormalProgressInsight(board, params)
 }
