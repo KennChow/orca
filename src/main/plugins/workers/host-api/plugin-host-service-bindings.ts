@@ -1,5 +1,6 @@
 import { PLUGIN_WORKSPACE_TERMINAL_LIMIT } from '../../../../shared/plugins/workers/plugin-host-api'
 import type { PluginHostServices, PluginDesktopFrameServices } from './plugin-host-method-bindings'
+import type { PluginBotGroupsService } from './plugin-host-bot-groups-bindings'
 import type { PluginPanelBridgeServices } from './plugin-host-panel-method-bindings'
 import type { PluginStatusBarState } from '../../status-bar/plugin-status-bar-state'
 import type { PluginRuntimeRpc } from './plugin-host-runtime-call'
@@ -49,6 +50,8 @@ export type PluginRuntimeDelegate = {
   listAgentTaskTitles?(): ReadonlyMap<string, string>
   /** The runtime RPC the `orca` CLI calls, in process; absent where none is bound. */
   callRuntime?: PluginRuntimeRpc
+  /** Read-only local bot groups service; absent where Bots are unavailable. */
+  botGroups?: PluginBotGroupsService
 }
 
 export function bindPluginHostServices(input: {
@@ -78,6 +81,7 @@ export function bindPluginHostServices(input: {
       ? statusBarServices(input.statusBar, input.declaredStatusBarItemIds, input.statusBarRevision)
       : null,
     runtimeRpc: delegate.callRuntime ?? null,
+    botGroups: delegate.botGroups ?? null,
     renderer: input.renderer ?? null,
     resolveActiveWorktreeContext: async () => {
       const context = await delegate.resolveActiveWorktreeContext()

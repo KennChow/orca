@@ -96,6 +96,11 @@ export function pluginCapabilityDescription(
         'auto.components.settings.PluginConsentDialog.capability.historyRead',
         PLUGIN_CAPABILITY_DESCRIPTIONS['history:read']
       )
+    case 'bot-groups:read':
+      return t(
+        'auto.components.settings.PluginConsentDialog.capability.botGroupsRead',
+        PLUGIN_CAPABILITY_DESCRIPTIONS['bot-groups:read']
+      )
     default:
       return fallback
   }

@@ -18,6 +18,7 @@ import { useBotGroupMessageRange } from './use-bot-group-message-range'
 import { BotGroupTurn } from './BotGroupTurn'
 import { BotGroupRemoteAsk } from './BotGroupRemoteAsk'
 import { BotGroupUnaskedLine } from './BotGroupUnaskedLine'
+import { useBotGroupJumpTarget } from './use-bot-group-jump-target'
 
 const BOT_GROUP_WINDOW_OVERSCAN = 6
 
@@ -51,7 +52,9 @@ export function BotGroupMessageList({
   onStop,
   onReply,
   scrollMessageToTop,
-  unaskedOwnerIds
+  unaskedOwnerIds,
+  hasEarlier,
+  onLoadEarlier
 }: {
   messages: readonly TimelineMessage[]
   hostId: BotGroup['hostId']
@@ -78,6 +81,8 @@ export function BotGroupMessageList({
   scrollMessageToTop: (row: HTMLElement, edge?: 'start' | 'end', inset?: number) => void
   /** Owner posts whose stored turns and remote asks are both empty. */
   unaskedOwnerIds: ReadonlySet<string>
+  hasEarlier: boolean
+  onLoadEarlier: () => void
 }): React.JSX.Element {
   const virtualizerScrollOffset = useRef<(() => number | null | undefined) | null>(null)
   const { scrollMargin, sizerRef } = useNativeChatScrollMargin({
@@ -246,6 +251,17 @@ export function BotGroupMessageList({
     [readingAnchorMemory]
   )
   const measureRow = useNativeChatRowMeasure(virtualizer, isVisible)
+  const highlightedMessageId = useBotGroupJumpTarget({
+    messages,
+    isVisible,
+    attachedScrollElement,
+    virtualizer,
+    scrollRef,
+    programmaticScrollMarks,
+    leaveEnd,
+    hasEarlier,
+    onLoadEarlier
+  })
 
   return (
     <div ref={sizerRef} data-bot-group-window className="relative w-full">
@@ -260,11 +276,16 @@ export function BotGroupMessageList({
             <div aria-hidden style={{ height: Math.max(0, item.start - previousEnd) }} />
             <div data-index={item.index} ref={measureRow} className="w-full">
               <div
-                className={
+                className={[
                   item.index < messages.length - 1
                     ? 'space-y-5 pb-6 empty:hidden'
-                    : 'space-y-5 empty:hidden'
-                }
+                    : 'space-y-5 empty:hidden',
+                  highlightedMessageId === message.id
+                    ? 'rounded-md bg-accent/25 px-2 py-1 ring-2 ring-ring/60 transition-colors'
+                    : ''
+                ]
+                  .filter(Boolean)
+                  .join(' ')}
               >
                 {message.detached ? null : ownerRows.has(message.id) ? (
                   <MessageRow
