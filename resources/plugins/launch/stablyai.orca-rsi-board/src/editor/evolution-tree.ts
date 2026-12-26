@@ -179,7 +179,8 @@ function renderProposalRow(
 
   let rightBadge = st.label
   if (isRetestAttempt) {
-    rightBadge = prop.rootCause ? `重测 · ${getRootCauseLabel(prop.rootCause, board)}` : `重测 · ${st.label}`
+    const prefix = item.attemptTag || '再次尝试'
+    rightBadge = prop.rootCause ? `${prefix} · ${getRootCauseLabel(prop.rootCause, board)}` : `${prefix} · ${st.label}`
   } else if (prop.status === 'adopted' && prop.adoptedVersion) {
     rightBadge = `→ ${prop.adoptedVersion}`
   } else if (prop.status === 'dormant' && prop.unlockCandidate) {

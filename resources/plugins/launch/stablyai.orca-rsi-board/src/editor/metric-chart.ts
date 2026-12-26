@@ -50,6 +50,15 @@ type LabelBox = {
   y2: number
 }
 
+function estimateLabelWidth(text: string, fontSize: number): number {
+  let w = 8
+  for (const ch of text) {
+    const code = ch.codePointAt(0) ?? 0
+    w += code > 0x7f ? fontSize * 1.05 : fontSize * 0.65
+  }
+  return w
+}
+
 function boxesOverlap(a: LabelBox, b: LabelBox): boolean {
   return a.x1 < b.x2 && a.x2 > b.x1 && a.y1 < b.y2 && a.y2 > b.y1
 }
@@ -240,12 +249,12 @@ function renderMainlineSeries(
     const labelY = chooseNonOverlappingY(
       pt.x,
       py,
-      labelText.length * 6.2,
+      estimateLabelWidth(labelText, 11),
       anchor,
       placedLabels,
       minLabelY,
       maxLabelY,
-      [-12, -25, 18, 30]
+      [-12, -26, 18, 32]
     )
     const grp = svgEl('g')
     grp.append(
@@ -285,12 +294,12 @@ function renderExtraAndFailedSeries(
       const labelY = chooseNonOverlappingY(
         x,
         y,
-        labelText.length * 5.8,
+        estimateLabelWidth(labelText, 10),
         anchor,
         placedLabels,
         minLabelY,
         maxLabelY,
-        [16, -12, 28, -24]
+        [16, -13, 30, -26, 42, -38]
       )
       const grp = svgEl('g')
       grp.append(
