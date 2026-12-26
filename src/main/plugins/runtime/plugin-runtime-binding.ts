@@ -6,6 +6,10 @@ import { savedWorkspaceCatalog } from '../../persistence/profile-save-domains'
 import type { PluginAgentStatusChangedPayload } from '../../../shared/plugins/events/plugin-events'
 import { PLUGIN_WORKSPACE_TERMINAL_LIMIT } from '../../../shared/plugins/workers/plugin-host-api-workspace-context'
 import type { PluginRuntimeDelegate } from '../workers/host-api/plugin-host-service-bindings'
+import type { PluginBotGroupsService } from '../workers/host-api/plugin-host-bot-groups-bindings'
+import { discoverStoredBotGroups } from '../../bots/groups/bot-group-runtime-registry'
+import { loadBotSubsystems } from '../../runtime/construction/bot-subsystems-slot'
+import { loadOrchestrationDbClass } from '../../runtime/orchestration/db/orchestration-db-class'
 import type { PluginService } from '../plugin-service'
 import { installPluginHookRunner } from '../hooks/plugin-hook-participants'
 import { installPluginOpenedTerminalPruning } from '../workers/host-api/plugin-opened-terminals'
@@ -36,7 +40,7 @@ type PluginEvents = {
 
 type RuntimeDelegateSource = Omit<
   PluginRuntimeDelegate,
-  'listAgentStatuses' | 'listAgentTaskTitles' | 'callRuntime'
+  'listAgentStatuses' | 'listAgentTaskTitles' | 'callRuntime' | 'botGroups'
 > & {
   listAgentTasksByPaneKey(): Readonly<Record<string, PluginAgentTask>>
   requireStore(): { getSettings(): { notifications?: NotificationSettings } }
@@ -78,14 +82,41 @@ function pluginAgentTaskTitles(
 
 const WORKSPACE_CHANGE_DEBOUNCE_MS = 150
 
+function createPluginBotGroupsService(runtime: OrcaRuntimeService): PluginBotGroupsService {
+  return {
+    listGroups: async () => {
+      if (!runtime.bots.enabled()) {
+        return []
+      }
+      const groups = await discoverStoredBotGroups(runtime)
+      return groups?.store.listing() ?? []
+    },
+    listBotNames: () => new Map(runtime.bots.list().map((bot) => [bot.id, bot.name])),
+    readRoom: async ({ groupId, threadId, beforeSequence }) => {
+      if (!runtime.bots.enabled()) {
+        return null
+      }
+      const [bots] = await Promise.all([loadBotSubsystems(), loadOrchestrationDbClass()])
+      const groups = bots.runtimeBotGroups(runtime)
+      try {
+        return groups.read({ groupId, threadId, beforeSequence, includeReplies: true })
+      } catch {
+        return null
+      }
+    }
+  }
+}
+
 /** Main's runtime, plus the hook server's agent rows, as the plugin host's delegate. */
 export function pluginRuntimeDelegate(
   runtime: RuntimeDelegateSource,
   agentStatuses: () => readonly PluginAgentStatusRow[],
-  callRuntime?: PluginRuntimeRpc
+  callRuntime?: PluginRuntimeRpc,
+  botGroups?: PluginBotGroupsService
 ): PluginRuntimeDelegate {
   return {
     ...(callRuntime ? { callRuntime } : {}),
+    ...(botGroups ? { botGroups } : {}),
     resolveActiveWorktreeContext: () => runtime.resolveActiveWorktreeContext(),
     listTerminals: (...args) => runtime.listTerminals(...args),
     sendTerminal: (...args) => runtime.sendTerminal(...args),
@@ -129,7 +160,8 @@ export function bindPluginRuntime(
   const delegate = pluginRuntimeDelegate(
     runtime,
     statuses,
-    pluginRuntimeRpc(runtime, resolved.methods, resolved.lazyGroups)
+    pluginRuntimeRpc(runtime, resolved.methods, resolved.lazyGroups),
+    createPluginBotGroupsService(runtime)
   )
   service.setRuntimeDelegate(delegate)
   installPluginHookRunner(service, runtime)

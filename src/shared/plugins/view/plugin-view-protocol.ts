@@ -86,6 +86,15 @@ export type PluginViewRequestBody =
   | { kind: 'run-action'; action: PluginCommandAliasActionId }
   /** A plugin worker's `workspace.open` of a folder workspace, which the runtime cannot activate. */
   | { kind: 'open-folder-workspace'; folderWorkspaceId: string }
+  /** A plugin worker's `botGroups.openMessage`: open a group room tab and jump to a message. */
+  | {
+      kind: 'open-bot-group-message'
+      groupId: string
+      folderWorkspaceId: string
+      threadId?: string
+      messageId?: string
+      sequence?: number
+    }
 
 export type PluginViewReplay = {
   tree: PluginDeclarativeNode | null

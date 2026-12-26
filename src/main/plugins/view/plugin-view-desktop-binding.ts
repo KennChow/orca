@@ -45,7 +45,7 @@ export function bindPluginDesktopViews(
   setPluginHostRendererRequest(async (body) => {
     let key: string = MAIN_WINDOW_KEY
     if (ownership.hasNonMainOwners()) {
-      if (body.kind === 'open-folder-workspace') {
+      if (body.kind === 'open-folder-workspace' || body.kind === 'open-bot-group-message') {
         key = ownership.ownerOf(
           runtime.resolveWorkspaceIdentity(folderWorkspaceKey(body.folderWorkspaceId))
         )
@@ -65,7 +65,10 @@ export function bindPluginDesktopViews(
       }
     }
     return requestPluginViewFromRenderer(
-      contents(key, body.kind === 'open-folder-workspace'),
+      contents(
+        key,
+        body.kind === 'open-folder-workspace' || body.kind === 'open-bot-group-message'
+      ),
       body,
       HOST_ACTION_TIMEOUT_MS
     )

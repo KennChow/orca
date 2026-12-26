@@ -344,6 +344,8 @@ export function BotGroupChat({
                       onReply={reply}
                       scrollMessageToTop={scrollMessageToTop}
                       unaskedOwnerIds={unaskedOwnerIds}
+                      hasEarlier={Boolean(data?.hasEarlier)}
+                      onLoadEarlier={loadEarlier}
                     />
                   )}
                   {data && pendingRow ? (
