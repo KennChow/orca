@@ -3,7 +3,7 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>Serving 看板</title>
+    <title>RSI 看板</title>
     <style>
       :root {
         --s-discussing: #a78bfa;
@@ -244,12 +244,24 @@
         color: var(--orca-foreground, #e6e8ec);
       }
       .svg-wrap { overflow-x: auto; }
+      .npu-strip { display: flex; flex-wrap: wrap; gap: 4px; margin: 6px 0; }
+      .npu-pill {
+        font-family: var(--orca-font-mono, ui-monospace, monospace);
+        font-size: 10px;
+        padding: 1px 6px;
+        border-radius: 5px;
+        border: 1px solid var(--orca-border, #2f3540);
+      }
+      .npu-pill.free { background: rgba(52, 211, 153, 0.12); border-color: rgba(52, 211, 153, 0.45); color: #34d399; }
+      .npu-pill.busy { background: rgba(245, 158, 11, 0.14); border-color: rgba(245, 158, 11, 0.45); color: #fbbf24; }
+      .npu-pill.blocked { background: rgba(248, 113, 113, 0.18); border-color: rgba(248, 113, 113, 0.55); color: #f87171; }
+      .npu-job-row { font-size: 11px; padding: 3px 0; border-top: 1px solid var(--orca-border, #2f3540); display: flex; justify-content: space-between; gap: 6px; }
     </style>
   </head>
   <body>
     <div class="header">
       <div class="title-wrap">
-        <h1 id="projectTitle">Serving 看板</h1>
+        <h1 id="projectTitle">RSI 看板</h1>
         <div class="sub-meta" id="meta">连接中…</div>
       </div>
       <div style="display:flex;gap:4px">
@@ -281,10 +293,15 @@
 
     <div class="card">
       <div class="sec-row">
-        <span class="sec-title">执行作业</span>
-        <span class="badge" id="jobStateBadge">idle</span>
+        <span class="sec-title" id="npuCardTitle">服务器 NPU 队列</span>
+        <div style="display:flex;align-items:center;gap:5px">
+          <span class="badge" id="jobStateBadge">空闲</span>
+          <button id="refreshQueueBtn" type="button" title="只读查询服务器 NPU 队列">刷新队列</button>
+        </div>
       </div>
       <div class="job-strip" id="jobSummary">暂无运行中的作业</div>
+      <div class="npu-strip" id="npuCardsStrip" style="display:none"></div>
+      <div id="npuQueueList"></div>
     </div>
 
     <div class="card">
@@ -350,15 +367,51 @@
     <script>
       const STATUS_LABEL = {
         discussing: '讨论中',
-        queued: '已入队',
+        queued: '待实施',
         implementing: '实施中',
-        testing: '上板中',
-        reviewing: '复核中',
-        rework: '返修中',
+        testing: '实测中',
+        reviewing: '复测中',
+        rework: '修改中',
         adopted: '已采纳',
-        dormant: '挂起',
+        dormant: '已挂起',
         closed_rejected: '已拒绝'
       }
+      const ROOT_CAUSE_LABEL = {
+        verified_gain: '实测有效',
+        physical_impossible: '方案不可行',
+        constraint_violation: '不满足约束',
+        already_covered: '已有同类优化',
+        impl_failed: '实现失败',
+        masked_no_diff: '当前无明显收益'
+      }
+      const LANE_LABEL = { fast: '常规流程', slow: '重点评审' }
+      const VERDICT_LABEL = { approve: '同意', concern: '存疑', reject: '反对' }
+      const EXP_KIND_LABEL = { baseline: '基线', candidate: '候选', retest: '独立复测', independent_retest: '独立复测' }
+      const JOB_STATE_LABEL = {
+        idle: '空闲',
+        queued: '排队中',
+        running: '运行中',
+        blocked: '阻塞',
+        finished: '已完成',
+        completed: '已完成',
+        failed: '失败',
+        cancelled: '已取消',
+        canceled: '已取消'
+      }
+      function statusText(st, b) {
+        const custom = b && b.scenario && b.scenario.packConfig && b.scenario.packConfig.statusLabels && b.scenario.packConfig.statusLabels[st]
+        return custom || STATUS_LABEL[st] || st
+      }
+      function rootCauseText(rc, b) {
+        if (!rc) return ''
+        const custom = b && b.scenario && b.scenario.packConfig && b.scenario.packConfig.rootCauseLabels && b.scenario.packConfig.rootCauseLabels[rc]
+        return custom || ROOT_CAUSE_LABEL[rc] || rc
+      }
+
+      const npuCardTitleEl = document.getElementById('npuCardTitle')
+      const npuCardsStripEl = document.getElementById('npuCardsStrip')
+      const npuQueueListEl = document.getElementById('npuQueueList')
+      const refreshQueueBtn = document.getElementById('refreshQueueBtn')
 
       const projectTitleEl = document.getElementById('projectTitle')
       const metaEl = document.getElementById('meta')
@@ -550,20 +603,13 @@
       const TREE_STYLE = {
         adopted: { color: '#34d399', dashed: false, label: '已采纳' },
         discussing: { color: '#a78bfa', dashed: false, label: '讨论中' },
-        queued: { color: '#38bdf8', dashed: false, label: '已入队' },
+        queued: { color: '#38bdf8', dashed: false, label: '待实施' },
         implementing: { color: '#60a5fa', dashed: false, label: '实施中' },
-        testing: { color: '#f59e0b', dashed: false, label: '上板中' },
-        reviewing: { color: '#2dd4bf', dashed: false, label: '复核中' },
-        rework: { color: '#fb923c', dashed: true, label: '返修' },
-        dormant: { color: '#fbbf24', dashed: true, label: '挂起' },
+        testing: { color: '#f59e0b', dashed: false, label: '实测中' },
+        reviewing: { color: '#2dd4bf', dashed: false, label: '复测中' },
+        rework: { color: '#fb923c', dashed: true, label: '修改中' },
+        dormant: { color: '#fbbf24', dashed: true, label: '已挂起' },
         closed_rejected: { color: '#f87171', dashed: true, label: '已拒绝' }
-      }
-      const RC_SHORT = {
-        physical_impossible: '物理不可行',
-        constraint_violation: '违反约束',
-        already_covered: '已覆盖',
-        impl_failed: '实现失败',
-        masked_no_diff: '被遮蔽 · 挂起'
       }
 
       function renderSidebarEvolutionTree(b) {
@@ -636,10 +682,10 @@
             const st = TREE_STYLE[p.status] || { color: '#8b93a1', dashed: false, label: p.status }
             svg.appendChild(svgEl('path', { d: `M ${spineX} ${bl.nodeY + 4} C ${spineX} ${midY}, ${spineX + 10} ${midY}, ${rowX} ${midY}`, fill: 'none', stroke: st.color, 'stroke-width': 1.3, ...(st.dashed ? { 'stroke-dasharray': '3,2.5' } : {}) }))
             const g = svgEl('g')
-            g.appendChild(svgEl('title', {}, `${p.id} [${p.status}] ${p.title}`))
+            g.appendChild(svgEl('title', {}, `${p.id} [${statusText(p.status, b)}] ${p.title}`))
             g.appendChild(svgEl('rect', { x: rowX, y, width: rowW, height: rowH, rx: 4, fill: 'var(--orca-card,#1b1e24)', stroke: `${st.color}66` }))
             g.appendChild(svgEl('text', { x: rowX + 6, y: midY + 3.5, fill: st.color, 'font-size': 9.5, 'font-weight': 700, 'font-family': 'var(--orca-font-mono,monospace)' }, p.id))
-            const outTxt = p.status === 'adopted' && p.adoptedVersion ? `→ ${p.adoptedVersion}` : (p.rootCause && RC_SHORT[p.rootCause]) || st.label
+            const outTxt = p.status === 'adopted' && p.adoptedVersion ? `→ ${p.adoptedVersion}` : p.status === 'dormant' && p.unlockCandidate ? '★ 可重测' : (p.rootCause && rootCauseText(p.rootCause, b)) || statusText(p.status, b)
             const shortT = p.title.length > 13 ? `${p.title.slice(0, 12)}…` : p.title
             g.appendChild(svgEl('text', { x: rowX + 44, y: midY + 3.5, fill: 'var(--orca-foreground,#e6e8ec)', 'font-size': 10 }, shortT))
             g.appendChild(svgEl('text', { x: rowX + rowW - 6, y: midY + 3.5, fill: st.color, 'font-size': 9.5, 'font-weight': 600, 'text-anchor': 'end' }, outTxt))
@@ -654,7 +700,7 @@
             svg.appendChild(svgEl('path', { d: `M ${u.x} ${u.y} C ${cx} ${u.y}, ${cx} ${last.nodeY + 6}, ${bandX + bandW - 2} ${last.nodeY + 6}`, fill: 'none', stroke: '#fbbf24', 'stroke-width': 1.4, 'stroke-dasharray': '3,2.5', 'marker-end': 'url(#sb-unlock-arr)' }))
           }
         }
-        svg.appendChild(svgEl('text', { x: bandX, y: curY + 8, fill: 'var(--orca-muted-foreground,#8b93a1)', 'font-size': 9.5 }, '实线:采纳/在途 · 虚线:拒绝/挂起 · 黄箭头:可解锁'))
+        svg.appendChild(svgEl('text', { x: bandX, y: curY + 8, fill: 'var(--orca-muted-foreground,#8b93a1)', 'font-size': 9.5 }, '实线:已采纳/进行中 · 虚线:已拒绝/已挂起 · 黄箭头:可重测'))
         treeSvgHostEl.appendChild(svg)
       }
 
@@ -675,6 +721,99 @@
       let pushCount = 0
       let selectedProposalId = null
       let lastSnap = null
+      let lastNpuQueue = null
+
+      function renderNpuQueue(q, b) {
+        clear(npuCardsStripEl)
+        clear(npuQueueListEl)
+        const job = (b && b.activeJob) || { state: 'idle' }
+        const jState = job.state || 'idle'
+        if (!q || !q.configured) {
+          npuCardTitleEl.textContent = '执行作业'
+          npuCardsStripEl.style.display = 'none'
+          jobStateBadgeEl.className = `badge ${jState === 'blocked' ? 'b-blocked' : jState === 'running' ? 'b-running' : ''}`
+          jobStateBadgeEl.textContent = JOB_STATE_LABEL[jState] || jState
+          const jobParts = []
+          if (job.experimentId) jobParts.push(job.experimentId)
+          if (job.jobId) jobParts.push(`[${job.jobId}]`)
+          if (job.summary) jobParts.push(job.summary)
+          jobSummaryEl.textContent = jobParts.length ? jobParts.join(' · ') : '暂无运行中的作业'
+          return
+        }
+
+        npuCardTitleEl.textContent = `NPU 队列 · ${q.sshTarget || ''}`
+        if (!q.ok) {
+          npuCardsStripEl.style.display = 'none'
+          jobStateBadgeEl.className = 'badge b-warn'
+          jobStateBadgeEl.textContent = '未连接'
+          jobSummaryEl.textContent = q.error || '队列查询失败'
+          if (q.recoveryCommand) {
+            npuQueueListEl.appendChild(makeEl('div', 'sub-meta', `恢复命令: ${q.recoveryCommand}`))
+          }
+          return
+        }
+
+        const freeCards = (q.cards || []).filter((c) => c.state === 'available').length
+        const totalCards = (q.cards || []).length
+        if (q.blockedCount > 0) {
+          jobStateBadgeEl.className = 'badge b-blocked'
+          jobStateBadgeEl.textContent = `阻塞 ${q.blockedCount}`
+        } else if (q.activeCount > 0) {
+          jobStateBadgeEl.className = 'badge b-running'
+          jobStateBadgeEl.textContent = `运行 ${q.activeCount} / 排队 ${q.queuedCount}`
+        } else {
+          jobStateBadgeEl.className = 'badge b-adopted'
+          jobStateBadgeEl.textContent = totalCards > 0 ? `空闲 ${freeCards}/${totalCards}` : '空闲'
+        }
+        jobSummaryEl.textContent = totalCards > 0
+          ? `空闲卡 ${freeCards}/${totalCards} · 运行中 ${q.activeCount} · 排队中 ${q.queuedCount}`
+          : `运行中 ${q.activeCount} · 排队中 ${q.queuedCount}`
+
+        if (totalCards > 0) {
+          npuCardsStripEl.style.display = 'flex'
+          for (const c of q.cards) {
+            const cls = c.state === 'available' ? 'free' : c.state === 'blocked' ? 'blocked' : 'busy'
+            const txt = c.state === 'available' ? `${c.id}:闲` : c.state === 'blocked' ? `${c.id}:阻` : `${c.id}:占`
+            const pill = makeEl('span', `npu-pill ${cls}`, txt)
+            pill.title = `卡 ${c.id} · ${c.rawState}${c.user ? ` · ${c.user}` : ''}`
+            npuCardsStripEl.appendChild(pill)
+          }
+        } else {
+          npuCardsStripEl.style.display = 'none'
+        }
+
+        const list = q.activeJobs && q.activeJobs.length > 0 ? q.activeJobs.slice(0, 4) : []
+        for (const item of list) {
+          const row = makeEl('div', 'npu-job-row')
+          const userTag = item.isOwnUser ? `${item.user}(本人)` : item.user
+          row.appendChild(makeEl('span', 'mono', `${userTag} · ${item.cards} · ${item.name}`))
+          row.appendChild(makeEl('span', `badge ${item.status === 'blocked' ? 'b-blocked' : item.status === 'running' ? 'b-running' : 'b-queued'}`, JOB_STATE_LABEL[item.status] || item.rawStatus))
+          npuQueueListEl.appendChild(row)
+        }
+      }
+
+      async function pullNpuQueue(force) {
+        try {
+          refreshQueueBtn.disabled = true
+          const b = lastSnap && lastSnap.board
+          const envServer = b && b.scenario && b.scenario.envServer
+          const card = b && b.scenario && b.scenario.experimentCard
+          const q = await orca.plugin.request(force ? 'npu.queue.refresh' : 'npu.queue.get', {
+            sshTarget: envServer && envServer.sshTarget || null,
+            sshUser: envServer && envServer.sshUser || null,
+            queueTool: envServer && envServer.queueTool || null,
+            envName: card && card.env || null,
+            cardPath: card && card.path || null,
+            force: Boolean(force)
+          })
+          lastNpuQueue = q
+          renderNpuQueue(lastNpuQueue, lastSnap && lastSnap.board)
+        } catch {
+          // Ignore if worker does not expose npu.queue yet
+        } finally {
+          refreshQueueBtn.disabled = false
+        }
+      }
 
       function clear(el) {
         while (el.firstChild) el.removeChild(el.firstChild)
@@ -719,7 +858,7 @@
           return
         }
         const b = snap.board
-        projectTitleEl.textContent = b.project || 'Serving 看板'
+        projectTitleEl.textContent = b.project || 'RSI 看板'
         const cardTag = b.scenario && b.scenario.experimentCard && b.scenario.experimentCard.id
           ? `${b.scenario.experimentCard.id} v${b.scenario.experimentCard.cardVersion ?? 1} · `
           : ''
@@ -773,16 +912,11 @@
         }
         for (const s of statItems) statsRowEl.appendChild(makeEl('span', '', s))
 
-        // Active job
-        const job = b.activeJob || { state: 'idle' }
-        const jState = job.state || 'idle'
-        jobStateBadgeEl.className = `badge ${jState === 'blocked' ? 'b-blocked' : jState === 'running' ? 'b-running' : ''}`
-        jobStateBadgeEl.textContent = jState
-        const jobParts = []
-        if (job.experimentId) jobParts.push(job.experimentId)
-        if (job.jobId) jobParts.push(`[${job.jobId}]`)
-        if (job.summary) jobParts.push(job.summary)
-        jobSummaryEl.textContent = jobParts.length ? jobParts.join(' · ') : '暂无运行中的作业'
+        // Live server NPU queue / active job
+        if (snap.npuQueue) {
+          lastNpuQueue = snap.npuQueue
+        }
+        renderNpuQueue(lastNpuQueue, b)
 
         // Unrecorded conclusions badge
         const unrecorded = Array.isArray(b.unrecordedNotes) ? b.unrecordedNotes.filter((u) => !u.resolved) : []
@@ -812,8 +946,8 @@
             const head = makeEl('div', 'prop-head')
             head.appendChild(makeEl('span', 'ref', p.id))
             head.appendChild(makeEl('span', 'prop-title', p.title))
-            const label = STATUS_LABEL[p.status] || p.status
-            const badgeText = p.status === 'dormant' && p.unlockCandidate ? `${label} · 可解锁` : label
+            const label = statusText(p.status, b)
+            const badgeText = p.status === 'dormant' && p.unlockCandidate ? `${label} · 可重测` : label
             head.appendChild(makeEl('span', `badge b-${p.status}`, badgeText))
             item.appendChild(head)
 
@@ -826,23 +960,23 @@
                 row.appendChild(makeEl('span', '', v))
                 detail.appendChild(row)
               }
-              addKv('作者', [p.author, p.model, p.lane].filter(Boolean).join(' · '))
+              addKv('作者', [p.author, p.model, p.lane ? (LANE_LABEL[p.lane] || p.lane) : ''].filter(Boolean).join(' · '))
               addKv('假设', p.hypothesis)
-              addKv('依据', p.rationale)
-              addKv('根因', p.rootCause)
-              if (p.unlockCondition) addKv('解锁', fmtUnlock(p.unlockCondition))
+              addKv('结论', p.rationale)
+              addKv('根因', rootCauseText(p.rootCause, b))
+              if (p.unlockCondition) addKv('恢复', fmtUnlock(p.unlockCondition))
               if (p.unlockNote) addKv('巡检', p.unlockNote)
               if (Array.isArray(p.reviews) && p.reviews.length > 0) {
                 addKv(
-                  '意见',
-                  p.reviews.map((r) => `[${r.verdict}] ${r.reviewer}: ${r.comment}`).join('；')
+                  '评审',
+                  p.reviews.map((r) => `[${VERDICT_LABEL[r.verdict] || r.verdict}] ${r.reviewer}: ${r.comment}`).join('；')
                 )
               }
               if (Array.isArray(p.experiments) && p.experiments.length > 0) {
                 const expDesc = p.experiments
                   .map((eid) => {
                     const e = expsById.get(eid)
-                    return e ? `${eid}(${e.kind}:${e.status})` : eid
+                    return e ? `${eid}(${EXP_KIND_LABEL[e.kind] || e.kind}:${JOB_STATE_LABEL[e.status] || e.status})` : eid
                   })
                   .join(', ')
                 addKv('实验', expDesc)
@@ -921,10 +1055,20 @@
         render(snap)
       })
 
+      orca.plugin.on('npu.queue.updated', (q) => {
+        lastNpuQueue = q
+        renderNpuQueue(lastNpuQueue, lastSnap && lastSnap.board)
+      })
+
+      refreshQueueBtn.addEventListener('click', () => {
+        void pullNpuQueue(true)
+      })
+
       refreshBtn.addEventListener('click', async () => {
         try {
           const snap = await orca.plugin.request('board.refresh')
           render(snap)
+          void pullNpuQueue(true)
         } catch (err) {
           errEl.textContent = String(err)
         }
@@ -952,6 +1096,7 @@
         try {
           const snap = await orca.plugin.request('board.get')
           render(snap)
+          void pullNpuQueue(false)
         } catch (err) {
           errEl.textContent = String(err)
         }

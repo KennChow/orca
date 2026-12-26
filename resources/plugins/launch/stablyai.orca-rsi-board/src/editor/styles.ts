@@ -1,36 +1,6 @@
-// Shared styles, status metadata, and DOM formatting helpers for the wide-screen board editor.
-import type { BoardMetricSlot } from '../protocol'
-
-export const STATUS_META: Record<string, { label: string; color: string }> = {
-  discussing: { label: '讨论中', color: '#a78bfa' },
-  queued: { label: '已入队', color: '#38bdf8' },
-  implementing: { label: '实施中', color: '#60a5fa' },
-  testing: { label: '上板中', color: '#f59e0b' },
-  reviewing: { label: '复核中', color: '#2dd4bf' },
-  rework: { label: '返修中', color: '#fb923c' },
-  adopted: { label: '已采纳', color: '#34d399' },
-  dormant: { label: '挂起 dormant', color: '#fbbf24' },
-  closed_rejected: { label: '已拒绝', color: '#f87171' }
-}
-
-export const KANBAN_COLUMNS = [
-  { key: 'discussing', title: '讨论中', statuses: ['discussing', 'rework'] },
-  { key: 'queued', title: '已入队', statuses: ['queued'] },
-  { key: 'implementing', title: '实施中', statuses: ['implementing'] },
-  { key: 'testing', title: '上板 / 复核', statuses: ['testing', 'reviewing'] },
-  { key: 'adopted', title: '已采纳', statuses: ['adopted'] },
-  { key: 'dormant', title: '挂起 dormant', statuses: ['dormant'] },
-  { key: 'closed_rejected', title: '已拒绝', statuses: ['closed_rejected'] }
-]
-
-export const ROOT_CAUSE_LABELS: Record<string, string> = {
-  verified_gain: '实测净收益',
-  physical_impossible: '物理上不成立',
-  constraint_violation: '违反任务约束',
-  already_covered: '已经等价覆盖',
-  impl_failed: '当前实现失败',
-  masked_no_diff: '被遮蔽/无差异'
-}
+// Shared DOM helpers, styles, and Chinese badge builders for the wide-screen board editor.
+import { getStatusMeta } from '../labels'
+import type { BoardData, BoardMetricSlot } from '../protocol'
 
 export const BOARD_EDITOR_CSS = `
   * { box-sizing: border-box; }
@@ -92,7 +62,7 @@ export const BOARD_EDITOR_CSS = `
   }
   .filter-label { font-size: 11px; color: var(--orca-muted-foreground, #8b93a1); font-weight: 600; }
   .content { padding: 14px 18px 24px; }
-  .split { display: grid; grid-template-columns: minmax(0, 1fr) 340px; gap: 14px; align-items: start; }
+  .split { display: grid; grid-template-columns: minmax(0, 1fr) 360px; gap: 14px; align-items: start; }
   .progress-grid { display: grid; grid-template-columns: minmax(0, 1fr) 430px; gap: 14px; align-items: start; }
   @media (max-width: 1120px) { .progress-grid { grid-template-columns: 1fr; } }
   @media (max-width: 980px) { .split { grid-template-columns: 1fr; } }
@@ -108,7 +78,13 @@ export const BOARD_EDITOR_CSS = `
     gap: 10px;
     margin-bottom: 14px;
   }
-  .insight { margin-top: 10px; padding: 8px 11px; border-radius: 6px; font-size: 12px; line-height: 1.5; }
+  .insight {
+    margin-top: 10px;
+    padding: 8px 11px;
+    border-radius: 6px;
+    font-size: 12px;
+    line-height: 1.5;
+  }
   .insight.warn { background: rgba(245, 158, 11, 0.1); border: 1px solid rgba(245, 158, 11, 0.4); color: #f3d9a4; }
   .insight.danger { background: rgba(248, 113, 113, 0.12); border: 1px solid rgba(248, 113, 113, 0.45); color: #fecaca; }
   .insight.info { background: rgba(56, 189, 248, 0.08); border: 1px solid rgba(56, 189, 248, 0.3); color: #bae6fd; }
@@ -136,50 +112,39 @@ export const BOARD_EDITOR_CSS = `
     white-space: nowrap;
   }
   table { width: 100%; border-collapse: collapse; font-size: 12px; }
-  th, td {
-    text-align: left;
-    padding: 8px 10px;
-    border-bottom: 1px solid var(--orca-border, #2f3540);
-    vertical-align: top;
-    word-break: break-word;
-  }
-  .clamp4 { display: -webkit-box; -webkit-line-clamp: 4; -webkit-box-orient: vertical; overflow: hidden; }
-  th { color: var(--orca-muted-foreground, #8b93a1); font-weight: 600; font-size: 11px; }
+  th, td { text-align: left; padding: 8px 9px; border-bottom: 1px solid var(--orca-border, #2f3540); vertical-align: top; }
+  th { font-size: 11px; color: var(--orca-muted-foreground, #8b93a1); font-weight: 600; }
   tbody tr { cursor: pointer; }
   tbody tr:hover { background: rgba(255, 255, 255, 0.03); }
   tbody tr.sel { background: rgba(106, 169, 255, 0.1); }
-  .kanban { display: grid; grid-template-columns: repeat(auto-fit, minmax(175px, 1fr)); gap: 10px; }
-  .kcol {
-    border: 1px solid var(--orca-border, #2f3540);
-    background: rgba(255, 255, 255, 0.02);
-    border-radius: 8px;
-    padding: 8px;
-    min-height: 160px;
-  }
-  .kcol-head {
-    display: flex;
-    justify-content: space-between;
-    font-size: 11.5px;
-    font-weight: 700;
-    margin-bottom: 8px;
-    padding-bottom: 6px;
-    border-bottom: 1px solid var(--orca-border, #2f3540);
-  }
-  .kcard {
-    border: 1px solid var(--orca-border, #2f3540);
-    background: var(--orca-card, #1b1e24);
-    border-radius: 6px;
-    padding: 8px;
-    margin-bottom: 8px;
-    cursor: pointer;
-  }
-  .kcard.sel { border-color: #6aa9ff; box-shadow: 0 0 0 1px rgba(106, 169, 255, 0.4); }
-  .drawer-sec { padding: 8px 0; border-top: 1px solid var(--orca-border, #2f3540); }
-  .drawer-sec:first-child { border-top: 0; padding-top: 0; }
   .mono { font-family: var(--orca-font-mono, ui-monospace, monospace); }
-  .nowrap { white-space: nowrap; }
   .muted { color: var(--orca-muted-foreground, #8b93a1); }
-  .err { color: var(--orca-destructive, #f87171); white-space: pre-wrap; padding: 16px; }
+  .nowrap { white-space: nowrap; }
+  .clamp4 { display: -webkit-box; -webkit-line-clamp: 4; -webkit-box-orient: vertical; overflow: hidden; }
+  .kanban { display: grid; grid-template-columns: repeat(auto-fit, minmax(175px, 1fr)); gap: 10px; }
+  .kcol { border: 1px solid var(--orca-border, #2f3540); background: var(--orca-card, #1b1e24); border-radius: 8px; padding: 8px; }
+  .kcol-head { display: flex; justify-content: space-between; font-size: 11.5px; font-weight: 700; margin-bottom: 8px; }
+  .kcard { border: 1px solid var(--orca-border, #2f3540); background: var(--orca-background, #15171c); border-radius: 6px; padding: 8px; margin-bottom: 7px; cursor: pointer; }
+  .kcard.sel { border-color: #6aa9ff; background: rgba(106, 169, 255, 0.08); }
+  .drawer-sec { border-top: 1px solid var(--orca-border, #2f3540); padding-top: 9px; margin-top: 9px; }
+  .drawer-sec:first-child { border-top: 0; padding-top: 0; margin-top: 0; }
+  .npu-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; margin-bottom: 8px; }
+  .npu-cards { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 8px; }
+  .npu-slot {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 3px 8px;
+    border-radius: 6px;
+    font-size: 11px;
+    font-family: var(--orca-font-mono, ui-monospace, monospace);
+    border: 1px solid var(--orca-border, #2f3540);
+  }
+  .npu-slot.free { background: rgba(52, 211, 153, 0.12); border-color: rgba(52, 211, 153, 0.45); color: #34d399; }
+  .npu-slot.busy { background: rgba(245, 158, 11, 0.14); border-color: rgba(245, 158, 11, 0.45); color: #fbbf24; }
+  .npu-slot.blocked { background: rgba(248, 113, 113, 0.18); border-color: rgba(248, 113, 113, 0.55); color: #f87171; }
+  .npu-slot.unknown { background: rgba(139, 147, 161, 0.12); color: #8b93a1; }
+  .err { color: #f87171; padding: 14px; font-family: monospace; white-space: pre-wrap; }
 `
 
 export function el<K extends keyof HTMLElementTagNameMap>(
@@ -220,8 +185,8 @@ export function fmtMetricHeader(ver: string, pm?: BoardMetricSlot | null): strin
   return base
 }
 
-export function makeStatusBadge(status: string): HTMLElement {
-  const meta = STATUS_META[status] || { label: status, color: '#8b93a1' }
+export function makeStatusBadge(status: string, board?: BoardData | null): HTMLElement {
+  const meta = getStatusMeta(status, board)
   const b = el('span', 'badge', meta.label)
   b.style.color = meta.color
   b.style.background = `${meta.color}24`
