@@ -47,6 +47,10 @@ export async function createBotGroup(
   input: z.infer<typeof BotGroupCreate>
 ): Promise<BotGroup> {
   const bots = requireGroupBots(groups, input.botIds)
+  const replyMode = input.replyMode ?? { kind: 'bot', botId: bots[0].id }
+  if (replyMode.kind === 'bot' && !bots.some((bot) => bot.id === replyMode.botId)) {
+    throw new BotFailureError('groupReplierGone')
+  }
   const remoteMembers = await remote.resolveNewGroupRemoteMembers(groups, bots, input)
   const id = randomUUID()
   const permissions = newBotGroupSeatPermissions(groups.runtime)
@@ -62,7 +66,7 @@ export async function createBotGroup(
       ...home,
       members,
       ...(remoteMembers.length > 0 ? { remoteMembers } : {}),
-      replyMode: { kind: 'bot', botId: bots[0].id },
+      replyMode,
       createdAt: Date.now()
     }
     groups.store.put(group)

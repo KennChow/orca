@@ -70,6 +70,12 @@ export const BotCreate = lazyZodSchema(() =>
     avatarOutfit: BotStoredOutfitSchema.optional(),
     /** Optional bound Project id; absent keeps the bot as a standalone folder bot. */
     projectId: z.string().min(1).max(256).optional(),
+    /** Initial skill project repo ids linked on creation. */
+    skillProjects: z.array(z.string().min(1)).max(BOT_MAX_SKILL_PROJECTS).optional(),
+    /** Explicit initial SOUL.md contents, written before any first turn. */
+    soul: z.string().max(200_000).optional(),
+    /** Skip the automatic first-run greeting turn (used by scripted local owner creation). */
+    noKickoff: z.boolean().optional(),
     /** Workspaces the owner made it for: its first turn offers to take them over. */
     handOff: HandedWorkspaces.optional(),
     /** Made in Hand to bot: its first turn is the hand-over (`bots.takeOver`), sent once the workspace moved. */

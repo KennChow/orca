@@ -1,6 +1,12 @@
 import { isLocalChatAppSource } from '../../../../shared/connectors/chat-app-registry'
 import { errorMessage } from '../../../../shared/errors/error-message'
-import { LOCAL_CLI_RPC_CALLER } from '../callers/rpc-caller-identity'
+import { isStructuredWorkerHandle } from '#shared/orchestration/workers/structured-worker-handle'
+import { isRecord } from '#shared/validation/record'
+import {
+  LOCAL_CLI_RPC_CALLER,
+  LOCAL_OWNER_CLI_RPC_CALLER,
+  type RpcCallerIdentity
+} from '../callers/rpc-caller-identity'
 import { OWNER_RPC_CALLER_SCOPE, type RpcCallerScope } from '../callers/rpc-caller-scope'
 import type { PairingAdminRpcContext, RpcRequest, RpcResponse } from '../core'
 import type { RpcDispatcher } from '../dispatcher'
@@ -35,6 +41,28 @@ function stopsOnDisconnect({ method, params }: RpcRequest): boolean {
     typeof params.source === 'string' &&
     isLocalChatAppSource(params.source)
   )
+}
+
+function hasAgentCallerParam(params: unknown): boolean {
+  if (!isRecord(params)) {
+    return false
+  }
+  return ['callerSessionId', 'callerAgentSessionId', 'botToken'].some(
+    (key) => typeof params[key] === 'string' && params[key].trim().length > 0
+  )
+}
+
+/** Stamps owner CLI only when the local socket request carries no bot/agent session identity. */
+export function resolveLocalCliCaller(request: RpcRequest): RpcCallerIdentity {
+  if (
+    request.localOwnerCli === true &&
+    !request.orchestrationCompatibilityEvidence?.agentSessionId &&
+    !isStructuredWorkerHandle(request.orchestrationCompatibilityEvidence?.terminalHandle) &&
+    !hasAgentCallerParam(request.params)
+  ) {
+    return LOCAL_OWNER_CLI_RPC_CALLER
+  }
+  return LOCAL_CLI_RPC_CALLER
 }
 
 /** Calls from this computer over the runtime's own socket or named pipe, proven by the shared token. */
@@ -84,7 +112,7 @@ export class LocalRpcRequests {
       return await this.host.dispatcher.dispatch(request, {
         signal: longPoll || stopsOnDisconnect(request) ? context?.signal : undefined,
         connectionSignal: context?.signal,
-        caller: LOCAL_CLI_RPC_CALLER,
+        caller: resolveLocalCliCaller(request),
         callerScope,
         pairingAdmin:
           callerScope.kind === 'owner' && request.method.startsWith('pairing.')

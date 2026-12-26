@@ -136,6 +136,8 @@ export type RpcRequest = {
   // Untrusted: the binary channel this stream's frames ride (runtime-binary-channel.ts).
   binaryChannel?: unknown
   binaryChannelCapabilities?: unknown
+  // Local Unix/named-pipe socket hint for a direct owner shell outside any bot/agent session.
+  localOwnerCli?: boolean
   stream?: boolean
 }
 

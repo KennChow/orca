@@ -100,6 +100,20 @@ export function readInjectedAgentSessionId(
   return value ? value : undefined
 }
 
+/** True when the process carries any Orca bot/agent session marker injected by Orca. */
+export function isAgentSessionProcessEnv(
+  env: Readonly<Record<string, string | undefined>> = process.env
+): boolean {
+  return Boolean(
+    readInjectedAgentSessionId(env) ||
+    readInjectedBotToken(env) ||
+    env[ORCA_STRUCTURED_SESSION_ENV]?.trim() ||
+    env[ORCA_AGENT_SESSION_TOOL_TOKEN_ENV]?.trim() ||
+    env[ORCA_SHARED_TOOL_PROCESS_PROVIDER_ENV]?.trim() ||
+    isStructuredWorkerHandle(env.ORCA_TERMINAL_HANDLE)
+  )
+}
+
 /** Match the resolved host mailbox address: workers retain their minted handle; other sessions use orca_session_id:<id>. The CLI cannot call the host resolver. */
 export function injectedSessionAddress(
   env: Readonly<Record<string, string | undefined>> = process.env
