@@ -19,21 +19,39 @@ export const BOT_GROUP_COMMAND_SPECS: CommandSpec[] = [
     path: ['bot', 'group', 'create'],
     summary: 'Create a new bot group from the local owner CLI',
     usage:
-      'orca bot group create --name <name> --member <bot>... [--reply-mode mentions|all|bot:<bot>] [--open-tab] [--json]',
-    allowedFlags: [...GLOBAL_FLAGS, 'name', 'member', 'reply-mode', 'open-tab'],
+      'orca bot group create --name <name> --member <bot>... [--reply-mode mentions|all|bot:<bot>] [--instructions <text> | --instructions-file <path>] [--open-tab] [--json]',
+    allowedFlags: [
+      ...GLOBAL_FLAGS,
+      'name',
+      'member',
+      'reply-mode',
+      'instructions',
+      'instructions-file',
+      'open-tab'
+    ],
     repeatableFlags: ['member'],
     booleanFlags: ['open-tab'],
     notes: [
       'Repeat --member to add multiple local bots by name or id.',
-      '--reply-mode defaults to bot:<first member>; pass mentions so only @mentioned bots reply.'
+      '--reply-mode defaults to bot:<first member>; pass mentions so only @mentioned bots reply.',
+      '--instructions or --instructions-file sets group-level shared instructions injected into every member turn.'
     ]
   },
   {
     path: ['bot', 'group', 'edit'],
-    summary: 'Rename a bot group or change its reply mode',
+    summary: 'Rename a bot group, change its reply mode, or update shared instructions',
     usage:
-      'orca bot group edit --group <group> [--name <name>] [--reply-mode mentions|all|bot:<bot>] [--json]',
-    allowedFlags: [...GLOBAL_FLAGS, 'group', 'name', 'reply-mode'],
+      'orca bot group edit --group <group> [--name <name>] [--reply-mode mentions|all|bot:<bot>] [--instructions <text> | --instructions-file <path> | --clear-instructions] [--json]',
+    allowedFlags: [
+      ...GLOBAL_FLAGS,
+      'group',
+      'name',
+      'reply-mode',
+      'instructions',
+      'instructions-file',
+      'clear-instructions'
+    ],
+    booleanFlags: ['clear-instructions'],
     positionalArgs: ['group']
   },
   {

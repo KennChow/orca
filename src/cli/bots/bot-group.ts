@@ -1,5 +1,7 @@
 // `orca bot group`: local owner management of bot group rooms (list, show, create, edit, members, delete, read, send).
 import { randomUUID } from 'node:crypto'
+import { readFile } from 'node:fs/promises'
+import { resolve } from 'node:path'
 import { isAgentSessionProcessEnv } from '#shared/agent-session/lifecycle/launch/agent-session-caller-env'
 import type { Bot } from '#shared/bot-types'
 import type { BotGroup, BotGroupMessage, BotGroupReplyMode } from '#shared/bots/groups/bot-group'
@@ -122,6 +124,31 @@ function parseReplyMode(
   )
 }
 
+async function readInstructionsFlag(
+  flags: HandlerContext['flags'],
+  cwd: string
+): Promise<string | undefined> {
+  const inline = getPresentNonBlankStringFlag(flags, 'instructions')
+  const file = getPresentNonBlankStringFlag(flags, 'instructions-file')
+  if (inline !== undefined && file !== undefined) {
+    throw new RuntimeClientError(
+      'invalid_argument',
+      'Pass either --instructions or --instructions-file, not both.'
+    )
+  }
+  if (inline !== undefined) {
+    return inline
+  }
+  if (file !== undefined) {
+    const text = await readFile(resolve(cwd, file), 'utf8')
+    if (!text.trim()) {
+      throw new RuntimeClientError('invalid_argument', '--instructions-file is empty.')
+    }
+    return text
+  }
+  return undefined
+}
+
 export const BOT_GROUP_HANDLERS: Record<string, CommandHandler> = {
   'bot group list': async ({ client, json }) => {
     const [groupsResp, bots] = await Promise.all([
@@ -141,13 +168,14 @@ export const BOT_GROUP_HANDLERS: Record<string, CommandHandler> = {
       ({ group: value }) => formatBotGroupShow(value, names)
     )
   },
-  'bot group create': async ({ flags, client, json }) => {
+  'bot group create': async ({ flags, client, cwd, json }) => {
     assertOwnerCliForGroup(client)
     const name = getRequiredStringFlag(flags, 'name')
     const memberSelectors = getPresentNonBlankRepeatedStringFlag(flags, 'member')
     if (memberSelectors.length === 0) {
       throw new RuntimeClientError('invalid_argument', 'Pass at least one --member <bot>.')
     }
+    const sharedInstructions = await readInstructionsFlag(flags, cwd)
     const bots = await listBots(client)
     const botIds = resolveBotIds(bots, memberSelectors)
     const replyMode = parseReplyMode(getPresentNonBlankStringFlag(flags, 'reply-mode'), bots)
@@ -156,18 +184,31 @@ export const BOT_GROUP_HANDLERS: Record<string, CommandHandler> = {
       name,
       botIds,
       ...(replyMode ? { replyMode } : {}),
+      ...(sharedInstructions !== undefined ? { sharedInstructions } : {}),
       ...(openTab !== undefined ? { openTab } : {})
     })
     const names = botNameMap(bots)
     printResult(response, json, ({ group }) => formatBotGroupShow(group, names))
   },
-  'bot group edit': async ({ flags, client, json }) => {
+  'bot group edit': async ({ flags, client, cwd, json }) => {
     assertOwnerCliForGroup(client)
     const selector = getRequiredStringFlag(flags, 'group')
     const name = getPresentNonBlankStringFlag(flags, 'name')
     const rawReplyMode = getPresentNonBlankStringFlag(flags, 'reply-mode')
-    if (name === undefined && rawReplyMode === undefined) {
-      throw new RuntimeClientError('invalid_argument', 'Pass --name, --reply-mode, or both.')
+    const clearInstructions = flags.get('clear-instructions') === true
+    const nextInstructions = await readInstructionsFlag(flags, cwd)
+    if (clearInstructions && nextInstructions !== undefined) {
+      throw new RuntimeClientError(
+        'invalid_argument',
+        'Do not combine --clear-instructions with --instructions or --instructions-file.'
+      )
+    }
+    const sharedInstructions = clearInstructions ? null : nextInstructions
+    if (name === undefined && rawReplyMode === undefined && sharedInstructions === undefined) {
+      throw new RuntimeClientError(
+        'invalid_argument',
+        'Pass --name, --reply-mode, --instructions, --instructions-file, or --clear-instructions.'
+      )
     }
     const [group, bots] = await Promise.all([findGroup(client, selector), listBots(client)])
     const replyMode = parseReplyMode(rawReplyMode, bots)
@@ -175,7 +216,8 @@ export const BOT_GROUP_HANDLERS: Record<string, CommandHandler> = {
       groupId: group.id,
       revision: group.revision,
       ...(name !== undefined ? { name } : {}),
-      ...(replyMode ? { replyMode } : {})
+      ...(replyMode ? { replyMode } : {}),
+      ...(sharedInstructions !== undefined ? { sharedInstructions } : {})
     })
     const names = botNameMap(bots)
     printResult(response, json, ({ group: updated }) => formatBotGroupShow(updated, names))

@@ -1,4 +1,6 @@
 import { describe, expect, it } from 'vitest'
+import { BotGroupCreate, BotGroupUpdate } from '#shared/bots/groups/bot-group'
+import { botGroupUnchanged } from '#shared/bots/groups/bot-group-pick'
 import type {
   AgentJournalItemBody,
   AgentJournalRenderItem
@@ -126,5 +128,79 @@ describe("a room turn on an event's or an item's words never reads as the owner'
       memorySource: 'GitHub acme/app, carol',
       triggeredBy: { source: 'github', actor: 'carol' }
     })
+  })
+})
+
+describe('group shared instructions injection and schema', () => {
+  it('injects trimmed shared instructions before quoted room history and omits the tag when empty', () => {
+    const ownerPost = line({ text: 'Check V3 metrics.' })
+    const without = botGroupTurnBody({
+      message: ownerPost,
+      original: ownerPost,
+      botName: 'Forge',
+      roomName: 'Serving',
+      context: '',
+      sharedInstructions: '   '
+    })
+    const withoutText = without.blocks[0]?.type === 'text' ? without.blocks[0].text : ''
+    expect(withoutText).not.toContain('<group_shared_instructions>')
+
+    const withRules = botGroupTurnBody({
+      message: ownerPost,
+      original: ownerPost,
+      botName: 'Forge',
+      roomName: 'Serving',
+      context: 'Scout: ready',
+      sharedInstructions: '  Always read TEAM_CHARTER.md first.  '
+    })
+    const withText = withRules.blocks[0]?.type === 'text' ? withRules.blocks[0].text : ''
+    expect(withText).toContain(
+      '<group_shared_instructions>\nAlways read TEAM_CHARTER.md first.\n</group_shared_instructions>'
+    )
+    expect(withText.indexOf('<group_shared_instructions>')).toBeLessThan(
+      withText.indexOf('<quoted_room_history>')
+    )
+
+    const eventWithRules = botGroupTurnBody({
+      message: handoff,
+      original: runPost,
+      botName: 'Forge',
+      roomName: 'Serving',
+      context: 'Scout: @Forge take this one',
+      sharedInstructions: 'Always verify cold-start digest.'
+    })
+    const eventText = eventWithRules.blocks[0]?.type === 'text' ? eventWithRules.blocks[0].text : ''
+    expect(eventText).toContain('<group_shared_instructions>')
+    expect(ownerLines(eventWithRules)).toEqual([])
+  })
+
+  it('validates create/update sharedInstructions and detects edits in botGroupUnchanged', () => {
+    expect(
+      BotGroupCreate.parse({
+        name: 'Serving',
+        botIds: ['b1'],
+        sharedInstructions: 'Follow charter.'
+      }).sharedInstructions
+    ).toBe('Follow charter.')
+    expect(
+      BotGroupUpdate.parse({ groupId: 'g1', revision: 1, sharedInstructions: null })
+        .sharedInstructions
+    ).toBeNull()
+    expect(
+      botGroupUnchanged(
+        { name: 'Serving', botIds: ['b1'], sharedInstructions: 'A' },
+        'Serving',
+        ['b1'],
+        'A'
+      )
+    ).toBe(true)
+    expect(
+      botGroupUnchanged(
+        { name: 'Serving', botIds: ['b1'], sharedInstructions: 'A' },
+        'Serving',
+        ['b1'],
+        'B'
+      )
+    ).toBe(false)
   })
 })

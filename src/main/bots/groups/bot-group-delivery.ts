@@ -173,14 +173,16 @@ export async function deliverTurn(
     const original =
       (message.mentioned && message.rootRequestId && groups.store.message(message.rootRequestId)) ||
       message
+    const storedGroup = groups.store.get(message.groupId)
     const body = message.command
       ? structuredAgentSessionCompactBody(message.command.instructions)
       : botGroupTurnBody({
           message,
           original,
           botName: turn.botName,
-          roomName: botGroupRoomTitle(groups.store.get(message.groupId), message.threadId),
+          roomName: botGroupRoomTitle(storedGroup, message.threadId),
           context,
+          sharedInstructions: storedGroup.sharedInstructions,
           run,
           cliCommand: botSessionCliCommand(turn.sessionId)
         })
