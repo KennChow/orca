@@ -9,7 +9,7 @@ import {
 import { runtimeChatHost } from '../../../../external-conversations/external-conversation-chat'
 import type { OrcaRuntimeService } from '../../../orca-runtime'
 import { InvalidArgumentError, type RpcContext } from '../../core'
-import { isAgentRpcCaller } from '../../callers/rpc-caller-identity'
+import { isAgentRpcCaller, isLocalOwnerCliCaller } from '../../callers/rpc-caller-identity'
 import { callerBotChat } from '../bots-chat-list'
 import { botHomeOfChat } from '../../../../bots/access/bot-conversation-acts-for'
 
@@ -20,17 +20,21 @@ const GROUP_ROOM_SEAT_AUTOMATION_REFUSAL =
 export function assertBotGroupRoomAutomationCaller(
   target: AutomationBotTarget | undefined,
   caller: string | undefined,
-  context: Pick<RpcContext, 'caller' | 'runtime'>
+  context: Pick<RpcContext, 'caller' | 'plugin' | 'runtime'>
 ): void {
   const seat = botGroupRoomSeatOfTarget(target)
   if (!target || !seat) {
     return
   }
-  if (context.caller !== undefined && !isAgentRpcCaller(context.caller)) {
+  if (context.caller !== undefined && !isAgentRpcCaller(context.caller) && !context.plugin) {
+    return
+  }
+  if (isLocalOwnerCliCaller(context.caller) && !context.plugin) {
     return
   }
   if (
     context.caller?.kind === 'local-cli' &&
+    !context.plugin &&
     caller !== undefined &&
     isSeatBotChat(context.runtime, target.botId, seat, caller)
   ) {

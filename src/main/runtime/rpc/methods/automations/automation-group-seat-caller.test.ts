@@ -17,6 +17,7 @@ import { RuntimeAutomationController } from '../../../integrations/automations/r
 import { OrchestrationDb } from '../../../orchestration/db/orchestration-db'
 import type { OrcaRuntimeService } from '../../../orca-runtime'
 import type { RpcDispatchStreamingOptions } from '../../dispatch/dispatcher-stream-options'
+import { LOCAL_OWNER_CLI_RPC_CALLER } from '../../callers/rpc-caller-identity'
 import { RpcDispatcher } from '../../dispatcher'
 import { AUTOMATION_METHODS } from './automations'
 import { folderWorkspaceKey } from '../../../../../shared/workspace/identity/workspace-scope'
@@ -279,6 +280,14 @@ describe('group room seat automation caller authorization', () => {
       label: 'a declared client with no transport identity',
       callerSessionId: SEAT_B,
       options: { clientKind: 'runtime' }
+    },
+    {
+      label: 'a plugin even with owner CLI identity',
+      callerSessionId: undefined,
+      options: {
+        caller: LOCAL_OWNER_CLI_RPC_CALLER,
+        plugin: { key: 'p', name: 'P', assertActive: () => {} }
+      }
     }
   ]
 
@@ -348,6 +357,7 @@ describe('group room seat automation caller authorization', () => {
       options: RpcDispatchStreamingOptions
     }[] = [
       { options: { caller: { kind: 'desktop' } } },
+      { options: { caller: LOCAL_OWNER_CLI_RPC_CALLER } },
       {
         options: {
           caller: { kind: 'paired-device', deviceId: 'phone-1' },
