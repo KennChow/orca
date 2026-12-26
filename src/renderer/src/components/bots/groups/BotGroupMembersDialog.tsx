@@ -40,6 +40,7 @@ import {
   filterByName
 } from './BotPickList'
 import { BotGroupFaceCluster } from './BotGroupFaceCluster'
+import { BotGroupSharedInstructionsField } from './BotGroupSharedInstructionsField'
 import {
   blocksPick,
   groupMemberKeys,
@@ -88,6 +89,7 @@ export function BotGroupMembersDialog({
   const savedKeys = useMemo(() => (group ? groupMemberKeys(group) : []), [group])
   const nameRef = useBotDialogNameRef(Boolean(dismissRef))
   const [name, setName] = useState(group?.name ?? '')
+  const [sharedInstructions, setSharedInstructions] = useState(group?.sharedInstructions ?? '')
   // In pick order, by host-qualified key: the picture and the suggested name follow it.
   const [selected, setSelected] = useState<string[]>(savedKeys)
   const filterRef = useRef<HTMLInputElement>(null)
@@ -117,9 +119,15 @@ export function BotGroupMembersDialog({
       ? t('bots.groups.needsLocalBot', 'This group needs at least one bot on this computer.')
       : t('bots.groups.pickLocalBot', 'Pick a bot on this computer')
     : missingText(botGroupMissing(order.length, name, group !== undefined))
-  // Editing saves only a real change: a new name, or other members or order.
+  // Editing saves only a real change: a new name, instructions, or other members or order.
   const unchanged =
-    group !== undefined && botGroupUnchanged({ name: group.name, botIds: savedKeys }, name, order)
+    group !== undefined &&
+    botGroupUnchanged(
+      { name: group.name, botIds: savedKeys, sharedInstructions: group.sharedInstructions },
+      name,
+      order,
+      sharedInstructions
+    )
   const shownBots = filterByName(allBots, query, (bot) => bot.name)
   // Keep the controls from moving mid-click after the user has interacted with search.
   const showFilter = allBots.length > FILTER_FROM || (!group && (query !== '' || filterUsed))
@@ -187,9 +195,18 @@ export function BotGroupMembersDialog({
         canMix && host.hostId === LOCAL_EXECUTION_HOST_ID
           ? remoteRoster(order, allBots, group)
           : undefined
+      const trimmedInstructions = sharedInstructions.trim()
+      const instructionsChanged = trimmedInstructions !== (group?.sharedInstructions ?? '').trim()
       const roster = {
         name: name.trim(),
         botIds: local.map((bot) => bot.id),
+        ...(group
+          ? instructionsChanged
+            ? { sharedInstructions: trimmedInstructions || null }
+            : {}
+          : trimmedInstructions
+            ? { sharedInstructions: trimmedInstructions }
+            : {}),
         // Sent only where a room spans computers, so a same-computer room's call is as before.
         ...(spans && remoteBots ? { remoteBots } : {})
       }
@@ -344,6 +361,12 @@ export function BotGroupMembersDialog({
           </p>
         ) : null}
       </div>
+      <BotGroupSharedInstructionsField
+        value={sharedInstructions}
+        disabled={saving}
+        compact={!group}
+        onChange={setSharedInstructions}
+      />
       {removedDefault ? (
         <p className="text-xs text-muted-foreground">
           {t(

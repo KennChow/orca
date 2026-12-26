@@ -20,14 +20,19 @@ export function botGroupMissing(
   return name.trim() ? null : 'nameIt'
 }
 
-/** Whether an edit changes nothing: the same name and the same members in the same order. */
+/** Whether an edit changes nothing: the same name, members, order, and shared instructions. */
 export function botGroupUnchanged(
-  saved: { name: string; botIds: readonly string[] },
+  saved: { name: string; botIds: readonly string[]; sharedInstructions?: string },
   name: string,
-  botIds: readonly string[]
+  botIds: readonly string[],
+  sharedInstructions?: string
 ): boolean {
+  const sameInstructions =
+    sharedInstructions === undefined ||
+    sharedInstructions.trim() === (saved.sharedInstructions ?? '').trim()
   return (
     name.trim() === saved.name &&
+    sameInstructions &&
     botIds.length === saved.botIds.length &&
     botIds.every((id, index) => saved.botIds[index] === id)
   )
