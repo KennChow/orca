@@ -197,6 +197,22 @@ export type BoardTimelineItem = {
   at: string
 }
 
+export type BoardEnvServer = {
+  sshTarget?: string | null
+  sshUser?: string | null
+  queueTool?: string | null
+}
+
+export type BoardPackConfigMeta = {
+  id?: string
+  name?: string
+  version?: string
+  statuses?: string[] | null
+  statusLabels?: Record<string, string> | null
+  rootCauses?: Record<string, string[]> | null
+  rootCauseLabels?: Record<string, string> | null
+}
+
 export type BoardData = {
   schemaVersion?: number
   project?: string
@@ -205,8 +221,10 @@ export type BoardData = {
   updatedAt?: string | null
   scenario?: {
     pack?: string
+    packConfig?: BoardPackConfigMeta | null
     objective?: string
     hardware?: string
+    envServer?: BoardEnvServer | null
     workload?: Record<string, unknown>
     spec?: Record<string, unknown>
     constraints?: string[]
@@ -250,6 +268,53 @@ export type BoardData = {
   timeline?: BoardTimelineItem[]
 }
 
+export type BoardNpuCardSlot = {
+  id: number
+  state: 'available' | 'busy' | 'blocked' | 'unknown'
+  rawState: string
+  jobId?: string | null
+  user?: string | null
+}
+
+export type BoardNpuQueueJob = {
+  jobId: string
+  user: string
+  status: 'running' | 'queued' | 'blocked' | 'finished' | 'failed' | 'cancelled' | 'unknown'
+  rawStatus: string
+  cards: string
+  elapsed: string
+  submittedAt: string
+  name: string
+  isOwnUser?: boolean
+}
+
+export type BoardNpuQueueSnapshot = {
+  ok: boolean
+  configured: boolean
+  sshTarget: string | null
+  sshUser: string | null
+  queueTool: string
+  fetchedAt: string
+  activeCount: number
+  queuedCount: number
+  blockedCount: number
+  totalCount: number
+  cards: BoardNpuCardSlot[]
+  activeJobs: BoardNpuQueueJob[]
+  recentJobs: BoardNpuQueueJob[]
+  error: string | null
+  recoveryCommand: string | null
+}
+
+export type BoardNpuQueueQuery = {
+  sshTarget?: string | null
+  sshUser?: string | null
+  queueTool?: string | null
+  envName?: string | null
+  cardPath?: string | null
+  force?: boolean
+}
+
 export type BoardHostCapabilities = {
   canOpenGroupMessage: boolean
   canReadGroupMessages: boolean
@@ -263,26 +328,33 @@ export type BoardSnapshotMessage = {
   board: BoardData | null
   error: string | null
   capabilities?: BoardHostCapabilities
+  npuQueue?: BoardNpuQueueSnapshot | null
 }
 
 export type GroupActionResult = {
   ok: boolean
-  data?: unknown
+  supported?: boolean
   error?: string
+  data?: unknown
+  groupId?: string
+  messageId?: string
 }
 
 declare module 'orca' {
   type PluginRequests = {
-    'board.get': { output: BoardSnapshotMessage }
-    'board.refresh': { output: BoardSnapshotMessage }
-    'board.setPath': { input: { path: string }; output: BoardSnapshotMessage }
+    'board.get': { input: undefined; output: BoardSnapshotMessage }
+    'board.refresh': { input: undefined; output: BoardSnapshotMessage }
+    'board.setPath': { input: { path?: string } | undefined; output: BoardSnapshotMessage }
     'board.openGroupMessage': { input: BoardGroupRef; output: GroupActionResult }
     'board.readGroupMessages': {
-      input: { groupId: string; threadId?: string; limit?: number }
+      input: { groupId?: string; threadId?: string; limit?: number } | undefined
       output: GroupActionResult
     }
+    'npu.queue.get': { input: BoardNpuQueueQuery | undefined; output: BoardNpuQueueSnapshot }
+    'npu.queue.refresh': { input: BoardNpuQueueQuery | undefined; output: BoardNpuQueueSnapshot }
   }
   type PluginPanelEvents = {
     'board.updated': BoardSnapshotMessage
+    'npu.queue.updated': BoardNpuQueueSnapshot
   }
 }

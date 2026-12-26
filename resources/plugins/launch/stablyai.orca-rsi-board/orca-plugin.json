@@ -4,7 +4,7 @@
   "publisher": "stablyai",
   "name": "RSI Optimization Board",
   "version": "1.0.0",
-  "description": "通用 RSI / Serving 多 Bot 调优动态看板：右侧栏面板、*.serving-board.json / *.rsi-board.json 宽屏看板、experiment.yaml 实验卡表单编辑器、多轨道/知识源统计、群聊一键跳回与账本文件监听。",
+  "description": "通用 RSI / Serving 多 Bot 调优动态看板：右侧栏面板、*.serving-board.json / *.rsi-board.json 宽屏看板、experiment.yaml 实验卡表单编辑器、服务器 NPU 队列实时状态、多轨道/知识源统计、群聊一键跳回与账本文件监听。",
   "engines": {
     "orca": ">=1.4.324"
   },
@@ -80,6 +80,13 @@
         "key": "boardPath",
         "title": "Board Snapshot Path",
         "description": "本地 *.serving-board.json 或 *.rsi-board.json 快照路径，由插件 Worker 监听并推送给侧栏面板。",
+        "type": "string",
+        "default": ""
+      },
+      {
+        "key": "npuSshTarget",
+        "title": "NPU Server SSH Target (Optional)",
+        "description": "可选：覆写服务器 NPU 队列只读查询的 SSH 目标名（如 a5-282）；留空时自动从实验账本与 env.yaml 读取。",
         "type": "string",
         "default": ""
       }
