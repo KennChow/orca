@@ -17,13 +17,13 @@ function formatClock(iso?: string | null): string {
 
 function renderStatusBadge(job: BoardNpuQueueJob): HTMLElement {
   const colorMap: Record<BoardNpuQueueJob['status'], [string, string]> = {
-    running: ['rgba(56,189,248,0.18)', '#38bdf8'],
-    queued: ['rgba(251,191,36,0.18)', '#fbbf24'],
-    stopping: ['rgba(251,146,60,0.2)', '#ea580c'],
-    blocked: ['rgba(248,113,113,0.22)', '#f87171'],
-    finished: ['rgba(52,211,153,0.16)', '#34d399'],
-    failed: ['rgba(248,113,113,0.18)', '#f87171'],
-    cancelled: ['rgba(148,163,184,0.16)', '#94a3b8'],
+    running: ['rgba(2,132,199,0.16)', '#0284c7'],
+    queued: ['rgba(217,119,6,0.16)', '#b45309'],
+    stopping: ['rgba(234,88,12,0.18)', '#c2410c'],
+    blocked: ['rgba(220,38,38,0.18)', '#dc2626'],
+    finished: ['rgba(5,150,105,0.16)', '#047857'],
+    failed: ['rgba(220,38,38,0.16)', '#dc2626'],
+    cancelled: ['rgba(100,116,139,0.18)', '#475569'],
     unknown: ['rgba(217,119,6,0.16)', '#b45309']
   }
   const [bg, fg] = colorMap[job.status] || colorMap.unknown
@@ -46,7 +46,7 @@ function renderJobScopeBadge(job: BoardNpuQueueJob, experimentJobIds: Set<string
     return b
   }
   const b = el('span', 'badge', '全机队列')
-  b.style.cssText = 'margin-left:5px;background:rgba(148,163,184,0.14);color:#94a3b8'
+  b.style.cssText = 'margin-left:5px;background:rgba(100,116,139,0.16);color:#475569'
   return b
 }
 

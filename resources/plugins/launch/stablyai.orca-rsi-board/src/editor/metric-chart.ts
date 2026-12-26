@@ -2,6 +2,7 @@
 // Mainline versions, candidate/retest points, and failed runs share the same timestamp axis so
 // later experiments (e.g. post-V3 retests) always appear strictly to the right of earlier versions.
 import type { BoardData, BoardExperiment, BoardMainlineHistoryEntry } from '../protocol'
+import { evaluateMainlineQualification } from './qualification'
 
 const SVG_NS = 'http://www.w3.org/2000/svg'
 
@@ -122,14 +123,20 @@ type ChartGeom = {
   xOf: (ev: UnifiedEvent, sortedIdx: number) => number
 }
 
-function renderChartChrome(svg: SVGSVGElement, pm: NonNullable<NonNullable<BoardData['mainline']>['primaryMetric']>, g: ChartGeom): void {
+function renderChartChrome(
+  svg: SVGSVGElement,
+  board: BoardData,
+  pm: NonNullable<NonNullable<BoardData['mainline']>['primaryMetric']>,
+  g: ChartGeom
+): void {
   const unit = pm.unit ? ` ${pm.unit}` : ''
   const dirLabel = pm.direction === 'higher_is_better' ? '越高越好 ↑' : '越低越好 ↓'
   let headerText = `${pm.name}${unit}（${dirLabel}，统一时间轴）`
   if (typeof pm.target === 'number' && typeof pm.value === 'number') {
-    const gap = pm.direction === 'higher_is_better' ? pm.target - pm.value : pm.value - pm.target
-    const gapDesc = gap > 0 ? `距目标还差 ${fmtNum(gap, pm.unit)}` : '已达目标'
-    headerText += ` · 目标 ${fmtNum(pm.target, pm.unit)}（${gapDesc}）`
+    const rawGap = pm.direction === 'higher_is_better' ? pm.target - pm.value : pm.value - pm.target
+    const qual = evaluateMainlineQualification(board, Number(rawGap.toFixed(2)), null)
+    const statusDesc = qual.targetStatusText || (rawGap > 0 ? `距目标还差 ${fmtNum(rawGap, pm.unit)}` : '未达标')
+    headerText += ` · 目标 ${fmtNum(pm.target, pm.unit)}（${statusDesc}）`
   } else if (typeof pm.target === 'number') {
     headerText += ` · 目标 ${fmtNum(pm.target, pm.unit)}`
   }
@@ -341,10 +348,13 @@ export function buildMetricChartSvg(board: BoardData): SVGSVGElement | null {
   )
   const extraExps = (board.experiments ?? []).filter(
     (e): e is BoardExperiment & { primaryValue: number } =>
-      typeof e.primaryValue === 'number' && !history.some((h) => h.experimentId === e.id)
+      !e.staleContract &&
+      typeof e.primaryValue === 'number' &&
+      !history.some((h) => h.experimentId === e.id)
   )
   const failedExps = (board.experiments ?? []).filter(
     (e) =>
+      !e.staleContract &&
       typeof e.primaryValue !== 'number' &&
       (e.status === 'failed' || e.status === 'invalid' || Boolean(e.verdicts && !e.verdicts.search_valid))
   )
@@ -429,7 +439,7 @@ export function buildMetricChartSvg(board: BoardData): SVGSVGElement | null {
     style: 'display:block;font-family:var(--orca-font-mono, ui-monospace, monospace)'
   })
   const placedLabels: LabelBox[] = []
-  renderChartChrome(svg, pm, geom)
+  renderChartChrome(svg, board, pm, geom)
   renderMainlineSeries(svg, unified, pm, geom, placedLabels)
   renderExtraAndFailedSeries(svg, unified, pm, geom, placedLabels)
   return svg

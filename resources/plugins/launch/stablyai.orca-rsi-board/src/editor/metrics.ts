@@ -2,8 +2,10 @@
 // Zero hardcoded task metrics, zero network access, zero eval.
 import type { BoardData, BoardMetricSlot, BoardTimelineItem } from '../protocol'
 import { buildInsight, type BoardInsight } from './insight'
+import { evaluateMainlineQualification, type MainlineQualification } from './qualification'
 
 export type { BoardInsight } from './insight'
+export { formatExperimentBreakdown, type MainlineQualification } from './qualification'
 export { buildBoardMarkdownReport } from './markdown-report'
 
 export type PhaseBreakdown = {
@@ -30,6 +32,10 @@ export type BoardAnalytics = {
   npuQueueText: string
   npuRunText: string
   npuMeasuredJobCount: number
+  currentNpuQueueMs: number
+  currentNpuRunMs: number
+  currentNpuQueueText: string
+  currentNpuRunText: string
   validExperiments: number
   qualifiedExperiments: number
   targetMetExperiments: number
@@ -49,6 +55,7 @@ export type BoardAnalytics = {
   phaseBreakdown: PhaseBreakdown
   unlockCandidateIds: string[]
   unresolvedUnrecordedCount: number
+  qualification: MainlineQualification
   insight: BoardInsight
 }
 
@@ -162,16 +169,22 @@ function computePrimaryProgress(pm: BoardMetricSlot | null | undefined): {
 
 function computeNpuDurations(
   board: BoardData,
-  maxTs: number
+  maxTs: number,
+  allowedExpIds?: Set<string> | null
 ): { npuQueueMs: number; npuRunMs: number; measuredJobCount: number } {
   const timeline = Array.isArray(board.timeline) ? board.timeline : []
-  const experiments = Array.isArray(board.experiments) ? board.experiments : []
+  const experiments = (Array.isArray(board.experiments) ? board.experiments : []).filter(
+    (e) => !allowedExpIds || allowedExpIds.has(e.id)
+  )
   const jobEventsByExp = new Map<
     string,
     { ms: number; kind: 'queued' | 'running' | 'blocked' | 'terminal' | 'unknown' }[]
   >()
   for (const ev of timeline) {
     if ((ev.category !== 'job' && ev.lane !== 'npu') || !ev.refId) {
+      continue
+    }
+    if (allowedExpIds && !allowedExpIds.has(ev.refId)) {
       continue
     }
     const ms = parseMs(ev.startAt || ev.at)
@@ -356,44 +369,6 @@ function countExperimentOutcomes(experiments: NonNullable<BoardData['experiments
   }
 }
 
-export function formatExperimentBreakdown(a: BoardAnalytics): string {
-  const parts: string[] = [`共 ${a.totalExperiments} 次`]
-  const prefix = a.historicalExperiments > 0 ? '当期' : ''
-  if (a.validExperiments > 0 && a.qualifiedExperiments !== a.validExperiments) {
-    parts.push(`${prefix}测量有效 ${a.validExperiments}`, `${prefix}满足约束 ${a.qualifiedExperiments}`)
-  } else {
-    parts.push(`${prefix}通过 ${a.validExperiments}`)
-  }
-  if (a.targetMetExperiments > 0) {
-    parts.push(`达标 ${a.targetMetExperiments}`)
-  }
-  if (a.failedExperiments > 0) {
-    parts.push(`${prefix}失败 ${a.failedExperiments}`)
-  }
-  if (a.cancelledExperiments > 0) {
-    parts.push(`${prefix}取消 ${a.cancelledExperiments}`)
-  }
-  if (a.invalidExperiments > 0) {
-    parts.push(`${prefix}无效 ${a.invalidExperiments}`)
-  }
-  if (a.activeExperiments > 0) {
-    parts.push(`进行中 ${a.activeExperiments}`)
-  }
-  if (a.unverifiedExperiments > 0) {
-    parts.push(`待验 ${a.unverifiedExperiments}`)
-  }
-  if (a.historicalExperiments > 0) {
-    const histSub = [
-      a.historicalValidExperiments > 0 ? `通过 ${a.historicalValidExperiments}` : null,
-      a.historicalFailedExperiments > 0 ? `失败 ${a.historicalFailedExperiments}` : null
-    ]
-      .filter(Boolean)
-      .join('、')
-    parts.push(`历史归档 ${a.historicalExperiments}${histSub ? `（${histSub}）` : ''}`)
-  }
-  return parts.join(' · ')
-}
-
 export function computeBoardAnalytics(board: BoardData): BoardAnalytics {
   const timeline = Array.isArray(board.timeline) ? board.timeline : []
   const experiments = Array.isArray(board.experiments) ? board.experiments : []
@@ -402,6 +377,11 @@ export function computeBoardAnalytics(board: BoardData): BoardAnalytics {
 
   const { wallElapsedMs, effectiveMaxTs, lastBusinessAt, lastAuditAt } = computeBusinessSpan(board, timeline)
   const { npuQueueMs, npuRunMs, measuredJobCount } = computeNpuDurations(board, effectiveMaxTs)
+  const currentExpIdSet = new Set(experiments.filter((e) => !e.staleContract).map((e) => e.id))
+  const curNpu =
+    currentExpIdSet.size === experiments.length
+      ? { npuQueueMs, npuRunMs, measuredJobCount }
+      : computeNpuDurations(board, effectiveMaxTs, currentExpIdSet)
   const totalNpuMs = npuQueueMs + npuRunMs
   const npuQueueSharePct = totalNpuMs > 0 ? Math.round((npuQueueMs / totalNpuMs) * 100) : null
 
@@ -430,6 +410,7 @@ export function computeBoardAnalytics(board: BoardData): BoardAnalytics {
   const { targetProgressPct, targetGap, deltaVsBaselinePct } = computePrimaryProgress(
     board.mainline?.primaryMetric
   )
+  const qualification = evaluateMainlineQualification(board, targetGap, targetProgressPct)
   const insight = buildInsight(board, {
     unlockCandidateIds,
     pendingDormantReviewIds,
@@ -446,7 +427,8 @@ export function computeBoardAnalytics(board: BoardData): BoardAnalytics {
     cancelledExperiments: counts.cancelledExperiments,
     historicalExperiments: counts.historicalExperiments,
     historicalValidExperiments: counts.historicalValidExperiments,
-    hasBaseline: history.length > 0 && typeof board.mainline?.primaryMetric?.value === 'number'
+    hasBaseline: qualification.hasValidMainline,
+    qualification
   })
 
   return {
@@ -464,6 +446,10 @@ export function computeBoardAnalytics(board: BoardData): BoardAnalytics {
     npuQueueText: formatDurationMs(npuQueueMs),
     npuRunText: formatDurationMs(npuRunMs),
     npuMeasuredJobCount: measuredJobCount,
+    currentNpuQueueMs: curNpu.npuQueueMs,
+    currentNpuRunMs: curNpu.npuRunMs,
+    currentNpuQueueText: formatDurationMs(curNpu.npuQueueMs),
+    currentNpuRunText: formatDurationMs(curNpu.npuRunMs),
     ...counts,
     totalExperiments: experiments.length,
     adoptedVersionCount,
@@ -472,6 +458,7 @@ export function computeBoardAnalytics(board: BoardData): BoardAnalytics {
     phaseBreakdown: computePhaseBreakdown(timeline),
     unlockCandidateIds,
     unresolvedUnrecordedCount,
+    qualification,
     insight
   }
 }

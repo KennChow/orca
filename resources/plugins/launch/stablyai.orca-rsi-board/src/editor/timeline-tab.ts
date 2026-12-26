@@ -53,12 +53,7 @@ function renderKpiStrip(board: BoardData, analytics: BoardAnalytics): HTMLElemen
     analytics.deltaVsBaselinePct !== null
       ? `较 V0 ${analytics.deltaVsBaselinePct > 0 ? '+' : ''}${analytics.deltaVsBaselinePct}%`
       : '基线待确认'
-  const gapText =
-    analytics.targetGap !== null && pm
-      ? analytics.targetGap > 0
-        ? ` · 距目标差 ${fmtVal(analytics.targetGap, pm.unit)}${analytics.targetProgressPct !== null ? `（已缩小差距 ${analytics.targetProgressPct}%）` : ''}`
-        : ' · 已达目标'
-      : ''
+  const gapText = analytics.qualification.targetStatusText ? ` · ${analytics.qualification.targetStatusText}` : ''
   addKpi(
     '当前主线',
     pm?.name ? `${ml.version ?? '--'} · ${fmtVal(pm.value, pm.unit)}` : `${ml.version ?? '--'} · 主指标待填`,
@@ -71,16 +66,36 @@ function renderKpiStrip(board: BoardData, analytics: BoardAnalytics): HTMLElemen
   const active = proposals.length - adopted - dormant - rejected
   const unlockSuffix =
     analytics.unlockCandidateIds.length > 0 ? ` · ★可重测 ${analytics.unlockCandidateIds.length}` : ''
-  addKpi(
-    `提案 ${proposals.length}`,
-    `${adopted} / ${dormant} / ${rejected} / ${active}`,
-    `采纳 / 挂起 / 拒绝 / 进行中${unlockSuffix}`
-  )
+  const isPostResetEmpty = !analytics.qualification.hasValidMainline && analytics.historicalExperiments > 0
+  if (isPostResetEmpty) {
+    addKpi(
+      `提案 ${proposals.length}`,
+      `当期采纳 0`,
+      `历史累计：采纳 ${adopted} / 挂起 ${dormant} / 拒绝 ${rejected} / 进行中 ${active}${unlockSuffix}`
+    )
+  } else {
+    addKpi(
+      `提案 ${proposals.length}`,
+      `${adopted} / ${dormant} / ${rejected} / ${active}`,
+      `采纳 / 挂起 / 拒绝 / 进行中${unlockSuffix}`
+    )
+  }
 
   const jobLabel = getJobStateLabel(board.activeJob?.state ?? 'idle')
-  const expBreakdown = `${formatExperimentBreakdown(analytics)} · ${jobLabel}`
-  const npuHead =
-    analytics.npuRunMs > 0
+  const covNote =
+    analytics.npuMeasuredJobCount > 0 && analytics.npuMeasuredJobCount < analytics.totalExperiments
+      ? ` · ${analytics.npuMeasuredJobCount}/${analytics.totalExperiments} 作业含时长`
+      : ''
+  const histNpuNote =
+    isPostResetEmpty && (analytics.npuRunMs > 0 || analytics.npuQueueMs > 0)
+      ? ` · 历史累计 运行 ${analytics.npuRunText} / 排队 ${analytics.npuQueueText}`
+      : ''
+  const expBreakdown = `${formatExperimentBreakdown(analytics)}${histNpuNote}${covNote} · ${jobLabel}`
+  const npuHead = isPostResetEmpty
+    ? analytics.currentNpuRunMs > 0 || analytics.currentNpuQueueMs > 0
+      ? `当期 运行 ${analytics.currentNpuRunText} / 排队 ${analytics.currentNpuQueueText}`
+      : '当期尚未测量'
+    : analytics.npuRunMs > 0
       ? `运行 ${analytics.npuRunText} / 排队 ${analytics.npuQueueText}`
       : `${analytics.totalExperiments} 次作业`
   addKpi('NPU 作业与耗时', npuHead, expBreakdown)
@@ -271,9 +286,11 @@ export function renderTimelineTab(board: BoardData, options: TimelineTabOptions)
   const chartCard = el('div', 'card')
   chartCard.append(el('div', 'k', '主指标演进曲线 · 实心为主线合入，空心为自测/复测，红叉为失败'))
   const chartSvg = buildMetricChartSvg(board)
-  chartCard.append(
-    chartSvg ?? el('div', 'muted', '尚无已验证的主线实测记录，完成基线或候选校验后自动绘制。')
-  )
+  const emptyChartMsg =
+    analytics.historicalExperiments > 0
+      ? `当期实验卡口径尚未产生有效实测（历史归档 ${analytics.historicalExperiments} 次记录已保留在账本中），完成新口径基线或候选校验后自动绘制。`
+      : '尚无已验证的主线实测记录，完成基线或候选校验后自动绘制。'
+  chartCard.append(chartSvg ?? el('div', 'muted', emptyChartMsg))
   leftCol.append(chartCard)
 
   const treeCard = el('div', 'card')
