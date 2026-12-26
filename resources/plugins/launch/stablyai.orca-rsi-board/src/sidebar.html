@@ -1,0 +1,962 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Serving 看板</title>
+    <style>
+      :root {
+        --s-discussing: #a78bfa;
+        --s-queued: #38bdf8;
+        --s-implementing: #60a5fa;
+        --s-testing: #f59e0b;
+        --s-reviewing: #2dd4bf;
+        --s-rework: #fb923c;
+        --s-adopted: #34d399;
+        --s-dormant: #fbbf24;
+        --s-closed_rejected: #f87171;
+      }
+      * { box-sizing: border-box; }
+      body {
+        margin: 0;
+        padding: 12px;
+        font: 12px/1.5 var(--orca-font-sans, -apple-system, "PingFang SC", system-ui, sans-serif);
+        color: var(--orca-foreground, #e6e8ec);
+        background: var(--orca-background, #15171c);
+      }
+      .header {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        margin-bottom: 10px;
+      }
+      .title-wrap { min-width: 0; }
+      h1 {
+        margin: 0;
+        font-size: 14px;
+        font-weight: 700;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+      .sub-meta {
+        font-size: 10.5px;
+        color: var(--orca-muted-foreground, #8b93a1);
+        font-family: var(--orca-font-mono, ui-monospace, monospace);
+      }
+      button {
+        border: 1px solid var(--orca-border, #2f3540);
+        background: var(--orca-secondary, #22262e);
+        color: var(--orca-secondary-foreground, inherit);
+        border-radius: var(--orca-radius, 6px);
+        padding: 3px 8px;
+        font-size: 11px;
+        cursor: pointer;
+        flex: none;
+        white-space: nowrap;
+      }
+      button:hover { background: var(--orca-accent, #2b313c); }
+      .card {
+        border: 1px solid var(--orca-border, #2f3540);
+        background: var(--orca-card, #1b1e24);
+        color: var(--orca-card-foreground, inherit);
+        border-radius: var(--orca-radius, 8px);
+        padding: 10px 11px;
+        margin-bottom: 10px;
+      }
+      .sec-row {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        margin-bottom: 6px;
+      }
+      .sec-title {
+        font-size: 11px;
+        font-weight: 700;
+        letter-spacing: 0.04em;
+        color: var(--orca-muted-foreground, #8b93a1);
+      }
+      .metric-row {
+        display: flex;
+        align-items: baseline;
+        gap: 8px;
+        flex-wrap: wrap;
+      }
+      .ver {
+        font-size: 18px;
+        font-weight: 700;
+        font-family: var(--orca-font-mono, ui-monospace, monospace);
+      }
+      .metric-val {
+        font-size: 15px;
+        font-weight: 600;
+        font-family: var(--orca-font-mono, ui-monospace, monospace);
+      }
+      .delta-good { color: #34d399; font-family: var(--orca-font-mono, ui-monospace, monospace); font-size: 11.5px; font-weight: 600; }
+      .delta-bad { color: #f87171; font-family: var(--orca-font-mono, ui-monospace, monospace); font-size: 11.5px; font-weight: 600; }
+      .bar {
+        height: 6px;
+        border-radius: 3px;
+        background: var(--orca-muted, #2a2f39);
+        overflow: hidden;
+        margin: 8px 0 6px;
+      }
+      .bar > i {
+        display: block;
+        height: 100%;
+        background: var(--orca-primary, #6aa9ff);
+        transition: width 160ms ease;
+      }
+      .kv-row {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 10px;
+        font-size: 11px;
+        color: var(--orca-muted-foreground, #8b93a1);
+        font-family: var(--orca-font-mono, ui-monospace, monospace);
+      }
+      .job-strip {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        font-size: 11.5px;
+      }
+      .ref {
+        font-family: var(--orca-font-mono, ui-monospace, monospace);
+        font-size: 11px;
+        font-weight: 600;
+        padding: 1px 5px;
+        border-radius: 4px;
+        border: 1px solid rgba(106, 169, 255, 0.35);
+        background: rgba(106, 169, 255, 0.12);
+        color: #6aa9ff;
+        flex: none;
+      }
+      .badge {
+        display: inline-flex;
+        align-items: center;
+        padding: 1px 7px;
+        border-radius: 999px;
+        font-size: 10.5px;
+        font-weight: 600;
+        white-space: nowrap;
+        flex: none;
+        background: var(--orca-muted, #272c35);
+        color: var(--orca-muted-foreground, #8b93a1);
+      }
+      .b-discussing { background: rgba(167, 139, 250, 0.16); color: var(--s-discussing); }
+      .b-queued { background: rgba(56, 189, 248, 0.16); color: var(--s-queued); }
+      .b-implementing { background: rgba(96, 165, 250, 0.16); color: var(--s-implementing); }
+      .b-testing { background: rgba(245, 158, 11, 0.16); color: var(--s-testing); }
+      .b-reviewing { background: rgba(45, 212, 191, 0.16); color: var(--s-reviewing); }
+      .b-rework { background: rgba(251, 146, 60, 0.16); color: var(--s-rework); }
+      .b-adopted { background: rgba(52, 211, 153, 0.16); color: var(--s-adopted); }
+      .b-dormant { background: rgba(251, 191, 36, 0.16); color: var(--s-dormant); }
+      .b-closed_rejected { background: rgba(248, 113, 113, 0.16); color: var(--s-closed_rejected); }
+      .b-blocked { background: rgba(248, 113, 113, 0.22); color: #f87171; }
+      .b-running { background: rgba(245, 158, 11, 0.2); color: #f59e0b; }
+      .b-warn { background: rgba(251, 191, 36, 0.18); color: #fbbf24; }
+      .prop-list { display: flex; flex-direction: column; gap: 4px; }
+      .prop-item {
+        border: 1px solid transparent;
+        border-radius: 6px;
+        padding: 6px 8px;
+        cursor: pointer;
+        background: transparent;
+      }
+      .prop-item:hover { background: var(--orca-accent, rgba(255, 255, 255, 0.04)); }
+      .prop-item.sel {
+        background: var(--orca-muted, rgba(106, 169, 255, 0.08));
+        border-color: rgba(106, 169, 255, 0.35);
+      }
+      .prop-head {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+      }
+      .prop-title {
+        flex: 1;
+        min-width: 0;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        font-weight: 500;
+      }
+      .detail {
+        margin-top: 6px;
+        padding: 7px 9px;
+        border-left: 2px solid #6aa9ff;
+        background: rgba(106, 169, 255, 0.05);
+        border-radius: 0 6px 6px 0;
+        display: flex;
+        flex-direction: column;
+        gap: 4px;
+        font-size: 11.5px;
+      }
+      .kv { display: flex; gap: 6px; align-items: baseline; }
+      .kv b {
+        color: var(--orca-muted-foreground, #8b93a1);
+        font-weight: 600;
+        min-width: 44px;
+        flex: none;
+      }
+      .kv span { word-break: break-word; }
+      .list { list-style: none; padding: 0; margin: 0; }
+      .list li {
+        padding: 5px 0;
+        border-top: 1px solid var(--orca-border, #2f3540);
+        font-size: 11.5px;
+      }
+      .list li:first-child { border-top: 0; padding-top: 0; }
+      .member-row {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+      }
+      .mono { font-family: var(--orca-font-mono, ui-monospace, monospace); }
+      .muted { color: var(--orca-muted-foreground, #8b93a1); }
+      .error { color: var(--orca-destructive, #f87171); white-space: pre-wrap; margin-top: 6px; }
+      .tabs {
+        display: flex;
+        gap: 4px;
+        background: var(--orca-muted, #22262e);
+        padding: 3px;
+        border-radius: 6px;
+        margin-bottom: 10px;
+      }
+      .tab {
+        flex: 1;
+        border: 0;
+        background: transparent;
+        color: var(--orca-muted-foreground, #8b93a1);
+        padding: 4px 8px;
+        border-radius: 4px;
+        font-size: 11.5px;
+        font-weight: 600;
+        cursor: pointer;
+      }
+      .tab.active {
+        background: var(--orca-card, #2b313c);
+        color: var(--orca-foreground, #e6e8ec);
+      }
+      .svg-wrap { overflow-x: auto; }
+    </style>
+  </head>
+  <body>
+    <div class="header">
+      <div class="title-wrap">
+        <h1 id="projectTitle">Serving 看板</h1>
+        <div class="sub-meta" id="meta">连接中…</div>
+      </div>
+      <div style="display:flex;gap:4px">
+        <button id="switchBtn" type="button" title="切换监听的 *.serving-board.json 路径">切换</button>
+        <button id="refreshBtn" type="button">刷新</button>
+      </div>
+    </div>
+    <div id="pathBar" style="display:none;margin-bottom:8px;gap:4px;align-items:center">
+      <input id="pathInput" type="text" style="flex:1;min-width:0;padding:4px 7px;border-radius:5px;border:1px solid var(--orca-border,#2f3540);background:var(--orca-card,#1b1e24);color:inherit;font:11px var(--orca-font-mono,monospace)" />
+      <button id="applyPathBtn" type="button">应用</button>
+    </div>
+
+    <div class="tabs">
+      <button class="tab active" id="tabOverview" type="button">概览与提案</button>
+      <button class="tab" id="tabTimeline" type="button">时间线</button>
+      <button class="tab" id="tabTree" type="button">演化树</button>
+    </div>
+
+    <div id="viewOverview">
+    <div class="card">
+      <div class="sec-row">
+        <span class="sec-title">主线与主指标</span>
+        <span class="sub-meta" id="targetLabel">目标: --</span>
+      </div>
+      <div class="metric-row" id="mainlineRow">加载中…</div>
+      <div class="bar"><i id="progressFill" style="width:0%"></i></div>
+      <div class="kv-row" id="statsRow"></div>
+    </div>
+
+    <div class="card">
+      <div class="sec-row">
+        <span class="sec-title">执行作业</span>
+        <span class="badge" id="jobStateBadge">idle</span>
+      </div>
+      <div class="job-strip" id="jobSummary">暂无运行中的作业</div>
+    </div>
+
+    <div class="card">
+      <div class="sec-row">
+        <span class="sec-title">当前议题与提案</span>
+        <span class="badge b-warn" id="unrecordedBadge" style="display:none">未入账 0</span>
+      </div>
+      <div id="topicHeader" style="margin-bottom:6px;font-weight:600"></div>
+      <div class="prop-list" id="proposals"></div>
+    </div>
+
+    <div class="card" id="membersCard" style="display:none">
+      <div class="sec-row">
+        <span class="sec-title">成员动态</span>
+      </div>
+      <ul class="list" id="members"></ul>
+    </div>
+
+    <div class="card">
+      <div class="sec-row">
+        <span class="sec-title">最近时间线</span>
+        <span class="sub-meta" id="timelineCount">0 条</span>
+      </div>
+      <ul class="list" id="timeline"></ul>
+    </div>
+    </div>
+
+    <div id="viewTimeline" style="display:none">
+      <div class="card">
+        <div class="sec-row">
+          <span class="sec-title">多泳道时间线（可拉宽侧栏查看）</span>
+          <span class="sub-meta" id="tlTotalBadge">0 条</span>
+        </div>
+        <div class="svg-wrap" id="tlSvgHost"></div>
+      </div>
+      <div class="card">
+        <div class="sec-row">
+          <span class="sec-title">主指标演进曲线</span>
+          <span class="sub-meta" id="mcDirBadge"></span>
+        </div>
+        <div class="svg-wrap" id="mcSvgHost"></div>
+      </div>
+      <div class="card">
+        <div class="sec-row">
+          <span class="sec-title">全部时间线明细（倒序）</span>
+        </div>
+        <ul class="list" id="timelineAll"></ul>
+      </div>
+    </div>
+
+    <div id="viewTree" style="display:none">
+      <div class="card">
+        <div class="sec-row">
+          <span class="sec-title">主线配置演化树（V0 → V1 → …）</span>
+          <span class="sub-meta" id="treeVerBadge"></span>
+        </div>
+        <div class="svg-wrap" id="treeSvgHost"></div>
+      </div>
+    </div>
+
+    <div class="sub-meta error" id="err"></div>
+
+    <script>
+      const STATUS_LABEL = {
+        discussing: '讨论中',
+        queued: '已入队',
+        implementing: '实施中',
+        testing: '上板中',
+        reviewing: '复核中',
+        rework: '返修中',
+        adopted: '已采纳',
+        dormant: '挂起',
+        closed_rejected: '已拒绝'
+      }
+
+      const projectTitleEl = document.getElementById('projectTitle')
+      const metaEl = document.getElementById('meta')
+      const targetLabelEl = document.getElementById('targetLabel')
+      const mainlineRowEl = document.getElementById('mainlineRow')
+      const progressFillEl = document.getElementById('progressFill')
+      const statsRowEl = document.getElementById('statsRow')
+      const jobStateBadgeEl = document.getElementById('jobStateBadge')
+      const jobSummaryEl = document.getElementById('jobSummary')
+      const unrecordedBadgeEl = document.getElementById('unrecordedBadge')
+      const topicHeaderEl = document.getElementById('topicHeader')
+      const proposalsEl = document.getElementById('proposals')
+      const membersCardEl = document.getElementById('membersCard')
+      const membersEl = document.getElementById('members')
+      const timelineEl = document.getElementById('timeline')
+      const timelineCountEl = document.getElementById('timelineCount')
+      const errEl = document.getElementById('err')
+      const refreshBtn = document.getElementById('refreshBtn')
+      const switchBtn = document.getElementById('switchBtn')
+      const pathBarEl = document.getElementById('pathBar')
+      const pathInputEl = document.getElementById('pathInput')
+      const applyPathBtn = document.getElementById('applyPathBtn')
+      const tabOverviewBtn = document.getElementById('tabOverview')
+      const tabTimelineBtn = document.getElementById('tabTimeline')
+      const tabTreeBtn = document.getElementById('tabTree')
+      const viewOverviewEl = document.getElementById('viewOverview')
+      const viewTimelineEl = document.getElementById('viewTimeline')
+      const viewTreeEl = document.getElementById('viewTree')
+      const treeVerBadgeEl = document.getElementById('treeVerBadge')
+      const treeSvgHostEl = document.getElementById('treeSvgHost')
+      const tlTotalBadgeEl = document.getElementById('tlTotalBadge')
+      const tlSvgHostEl = document.getElementById('tlSvgHost')
+      const mcDirBadgeEl = document.getElementById('mcDirBadge')
+      const mcSvgHostEl = document.getElementById('mcSvgHost')
+      const timelineAllEl = document.getElementById('timelineAll')
+
+      const SVG_NS = 'http://www.w3.org/2000/svg'
+      const CAT_COLORS = {
+        milestone: '#34d399',
+        topic: '#a78bfa',
+        proposal: '#60a5fa',
+        review: '#2dd4bf',
+        decision: '#a78bfa',
+        job: '#f59e0b',
+        measurement: '#38bdf8',
+        audit: '#f472b6'
+      }
+
+      function svgEl(tag, attrs, text) {
+        const node = document.createElementNS(SVG_NS, tag)
+        for (const [k, v] of Object.entries(attrs || {})) node.setAttribute(k, String(v))
+        if (text !== undefined) node.textContent = text
+        return node
+      }
+
+      function renderSidebarSvgTimeline(b) {
+        const items = Array.isArray(b.timeline) ? b.timeline : []
+        tlTotalBadgeEl.textContent = `${items.length} 条`
+        clear(tlSvgHostEl)
+        if (items.length === 0) {
+          tlSvgHostEl.appendChild(makeEl('div', 'muted', '暂无时间线事件'))
+          return
+        }
+        const lanes = []
+        for (const ev of items) {
+          const l = (ev.lane || 'other').trim()
+          if (!lanes.includes(l)) lanes.push(l)
+        }
+        const width = 620
+        const leftPad = 112
+        const rightPad = 20
+        const topPad = 22
+        const rowH = 28
+        const height = topPad + lanes.length * rowH + 18
+        const plotW = width - leftPad - rightPad
+        const svg = svgEl('svg', {
+          viewBox: `0 0 ${width} ${height}`,
+          width: '100%',
+          height: String(height),
+          style: 'display:block;min-width:340px;font-family:var(--orca-font-mono,monospace)'
+        })
+        const denom = Math.max(1, items.length - 1)
+        const xOf = (idx) => leftPad + (items.length <= 1 ? plotW * 0.1 : (idx / denom) * (plotW - 44))
+        lanes.forEach((lane, ri) => {
+          const y = topPad + ri * rowH
+          svg.appendChild(svgEl('rect', { x: 0, y, width, height: rowH, fill: ri % 2 === 0 ? 'rgba(255,255,255,0.02)' : 'transparent' }))
+          svg.appendChild(svgEl('line', { x1: 0, y1: y + rowH, x2: width, y2: y + rowH, stroke: 'var(--orca-border,#2f3540)', 'stroke-opacity': 0.5 }))
+          svg.appendChild(svgEl('text', { x: 6, y: y + rowH / 2 + 3.5, fill: 'var(--orca-foreground,#e6e8ec)', 'font-size': 10 }, lane.slice(0, 15)))
+        })
+        const bars = items.map((ev, idx) => ({
+          ev,
+          laneIdx: Math.max(0, lanes.indexOf((ev.lane || 'other').trim())),
+          x1: xOf(idx),
+          x2: xOf(idx) + 12
+        }))
+        const lastRight = new Map()
+        bars.forEach((bar, bi) => {
+          const yC = topPad + bar.laneIdx * rowH + rowH / 2
+          const color = CAT_COLORS[bar.ev.category || ''] || '#6aa9ff'
+          const g = svgEl('g')
+          g.appendChild(svgEl('title', {}, `${bar.ev.id} [${bar.ev.lane}] ${bar.ev.label} (${bar.ev.at || ''})`))
+          g.appendChild(svgEl('rect', { x: bar.x1, y: yC - 6, width: 12, height: 12, rx: 3, fill: color, 'fill-opacity': 0.9 }))
+          if (bar.ev.refId) {
+            const lx = bar.x2 + 3
+            const lw = bar.ev.refId.length * 5.8
+            const nextSame = bars.find((o, j) => j > bi && o.laneIdx === bar.laneIdx && o.x1 > bar.x1)
+            const fits = (!nextSame || lx + lw <= nextSame.x1 - 3) && lx + lw <= width - 4
+            if (lx > (lastRight.get(bar.laneIdx) ?? -Infinity) + 3 && fits) {
+              g.appendChild(svgEl('text', { x: lx, y: yC + 3, fill: 'var(--orca-muted-foreground,#8b93a1)', 'font-size': 9 }, bar.ev.refId))
+              lastRight.set(bar.laneIdx, lx + lw)
+            }
+          }
+          svg.appendChild(g)
+        })
+        tlSvgHostEl.appendChild(svg)
+      }
+
+      function renderSidebarMetricChart(b) {
+        clear(mcSvgHostEl)
+        const pm = b.mainline && b.mainline.primaryMetric
+        const history = ((b.mainline && b.mainline.history) || []).filter((h) => typeof h.primaryValue === 'number')
+        if (!pm || !pm.name || history.length === 0) {
+          mcDirBadgeEl.textContent = ''
+          mcSvgHostEl.appendChild(makeEl('div', 'muted', '尚无已验证的主线实测记录'))
+          return
+        }
+        const unit = pm.unit ? ` ${pm.unit}` : ''
+        mcDirBadgeEl.textContent = `${pm.name}${unit} · ${pm.direction === 'higher_is_better' ? '越高越好 ↑' : '越低越好 ↓'}`
+        const extraExps = (b.experiments || []).filter(
+          (e) => typeof e.primaryValue === 'number' && !history.some((h) => h.experimentId === e.id)
+        )
+        const vals = [...history.map((h) => h.primaryValue), ...extraExps.map((e) => e.primaryValue)]
+        if (typeof pm.target === 'number') vals.push(pm.target)
+        const rMin = Math.min(...vals)
+        const rMax = Math.max(...vals)
+        const span = rMax - rMin || Math.max(1, Math.abs(rMax) * 0.2)
+        const minY = rMin - span * 0.15
+        const maxY = rMax + span * 0.15
+        const width = 560
+        const height = 180
+        const padL = 62
+        const padR = 24
+        const padT = 18
+        const padB = 26
+        const innerL = padL + 18
+        const innerR = width - padR - 18
+        const innerW = Math.max(40, innerR - innerL)
+        const yOf = (v) => padT + ((maxY - v) / (maxY - minY)) * (height - padT - padB)
+        const xOf = (i) => innerL + (history.length === 1 ? innerW * 0.25 : (i / (history.length - 1)) * innerW)
+        const svg = svgEl('svg', {
+          viewBox: `0 0 ${width} ${height}`,
+          width: '100%',
+          height: String(height),
+          style: 'display:block;min-width:320px;font-family:var(--orca-font-mono,monospace)'
+        })
+        for (let i = 0; i <= 3; i += 1) {
+          const val = minY + (i / 3) * (maxY - minY)
+          const y = yOf(val)
+          svg.appendChild(svgEl('line', { x1: padL, y1: y, x2: width - padR, y2: y, stroke: 'var(--orca-border,#2f3540)', 'stroke-opacity': 0.6 }))
+          svg.appendChild(svgEl('text', { x: padL - 6, y: y + 3, fill: 'var(--orca-muted-foreground,#8b93a1)', 'font-size': 9.5, 'text-anchor': 'end' }, val.toFixed(0)))
+        }
+        if (typeof pm.target === 'number') {
+          const ty = yOf(pm.target)
+          svg.appendChild(svgEl('line', { x1: padL, y1: ty, x2: width - padR, y2: ty, stroke: '#34d399', 'stroke-width': 1.4, 'stroke-dasharray': '4,3' }))
+          svg.appendChild(svgEl('text', { x: width - padR - 4, y: ty - 4, fill: '#34d399', 'font-size': 9.5, 'text-anchor': 'end' }, `目标 ${pm.target}${unit}`))
+        }
+        const pts = history.map((h, i) => ({ x: xOf(i), y: yOf(h.primaryValue), h }))
+        if (pts.length > 1) {
+          let d = `M ${pts[0].x} ${pts[0].y}`
+          for (let i = 1; i < pts.length; i += 1) d += ` H ${pts[i].x} V ${pts[i].y}`
+          svg.appendChild(svgEl('path', { d, fill: 'none', stroke: '#6aa9ff', 'stroke-width': 2 }))
+        }
+        pts.forEach((pt, idx) => {
+          svg.appendChild(svgEl('circle', { cx: pt.x, cy: pt.y, r: 4.5, fill: '#6aa9ff', stroke: 'var(--orca-background,#15171c)', 'stroke-width': 1.5 }))
+          const anchor = idx === 0 ? 'start' : idx === pts.length - 1 ? 'end' : 'middle'
+          svg.appendChild(svgEl('text', { x: pt.x, y: pt.y - 8, fill: 'var(--orca-foreground,#e6e8ec)', 'font-size': 9.5, 'text-anchor': anchor }, `${pt.h.version} ${fmtVal(pt.h.primaryValue, pm.unit)}`))
+          svg.appendChild(svgEl('text', { x: pt.x, y: height - 8, fill: 'var(--orca-muted-foreground,#8b93a1)', 'font-size': 9.5, 'text-anchor': 'middle' }, pt.h.version))
+        })
+        extraExps.forEach((exp, idx) => {
+          const x = innerL + ((idx + 1) / (extraExps.length + 1)) * innerW
+          const y = yOf(exp.primaryValue)
+          const inv = exp.verdicts && !exp.verdicts.search_valid
+          svg.appendChild(svgEl('circle', { cx: x, cy: y, r: 3.5, fill: 'var(--orca-background,#15171c)', stroke: inv ? '#f87171' : '#fbbf24', 'stroke-width': 1.6 }))
+          svg.appendChild(svgEl('text', { x: x + 6, y: y - 5, fill: inv ? '#f87171' : '#fbbf24', 'font-size': 9 }, `${exp.id} ${fmtVal(exp.primaryValue, pm.unit)}`))
+        })
+        mcSvgHostEl.appendChild(svg)
+      }
+
+      const TREE_STYLE = {
+        adopted: { color: '#34d399', dashed: false, label: '已采纳' },
+        discussing: { color: '#a78bfa', dashed: false, label: '讨论中' },
+        queued: { color: '#38bdf8', dashed: false, label: '已入队' },
+        implementing: { color: '#60a5fa', dashed: false, label: '实施中' },
+        testing: { color: '#f59e0b', dashed: false, label: '上板中' },
+        reviewing: { color: '#2dd4bf', dashed: false, label: '复核中' },
+        rework: { color: '#fb923c', dashed: true, label: '返修' },
+        dormant: { color: '#fbbf24', dashed: true, label: '挂起' },
+        closed_rejected: { color: '#f87171', dashed: true, label: '已拒绝' }
+      }
+      const RC_SHORT = {
+        physical_impossible: '物理不可行',
+        constraint_violation: '违反约束',
+        already_covered: '已覆盖',
+        impl_failed: '实现失败',
+        masked_no_diff: '被遮蔽 · 挂起'
+      }
+
+      function renderSidebarEvolutionTree(b) {
+        clear(treeSvgHostEl)
+        const pm = b.mainline && b.mainline.primaryMetric
+        const unit = (pm && pm.unit) || ''
+        const proposals = Array.isArray(b.proposals) ? b.proposals : []
+        const history = Array.isArray(b.mainline && b.mainline.history) && b.mainline.history.length > 0
+          ? b.mainline.history
+          : [{ version: (b.mainline && b.mainline.version) || 'V0', primaryValue: pm ? pm.value : null, deltaPct: 0 }]
+        treeVerBadgeEl.textContent = `${history.length} 个主线版本 · ${proposals.length} 提案`
+
+        const verSet = new Set(history.map((h) => h.version))
+        const grouped = new Map(history.map((h) => [h.version, []]))
+        for (const p of proposals) {
+          const pv = p.parentMainlineVersion && verSet.has(p.parentMainlineVersion) ? p.parentMainlineVersion : history[0].version
+          grouped.get(pv).push(p)
+        }
+        const hasUnlock = proposals.some((p) => p.status === 'dormant' && p.unlockCandidate)
+        const width = 360
+        const bandX = 6
+        const bandW = width - 12 - (hasUnlock ? 20 : 0)
+        const spineX = bandX + 16
+        const rowX = spineX + 24
+        const rowW = Math.max(140, bandX + bandW - rowX - 8)
+        const rowH = 24
+        const rowGap = 6
+        const headH = 26
+
+        const layouts = []
+        let curY = 6
+        for (const v of history) {
+          const list = grouped.get(v.version) || []
+          const contentH = list.length > 0 ? list.length * rowH + (list.length - 1) * rowGap : 18
+          const h = headH + contentH + 10
+          const nodeY = curY + 14
+          const items = list.map((p, i) => ({ p, y: curY + headH + i * (rowH + rowGap), midY: curY + headH + i * (rowH + rowGap) + rowH / 2 }))
+          layouts.push({ v, y: curY, h, nodeY, items })
+          curY += h + 10
+        }
+        const totalH = curY + 26
+        const svg = svgEl('svg', { viewBox: `0 0 ${width} ${totalH}`, width: '100%', height: String(totalH), style: 'display:block;min-width:300px' })
+        const defs = svgEl('defs')
+        const mk = svgEl('marker', { id: 'sb-unlock-arr', viewBox: '0 0 10 10', refX: 8, refY: 5, markerWidth: 5, markerHeight: 5, orient: 'auto-start-reverse' })
+        mk.appendChild(svgEl('path', { d: 'M 0 1 L 10 5 L 0 9 z', fill: '#fbbf24' }))
+        defs.appendChild(mk)
+        svg.appendChild(defs)
+
+        for (const bl of layouts) {
+          svg.appendChild(svgEl('rect', { x: bandX, y: bl.y, width: bandW, height: bl.h, rx: 7, fill: 'rgba(255,255,255,0.025)', stroke: 'var(--orca-border,#2f3540)' }))
+        }
+        if (layouts.length > 1) {
+          svg.appendChild(svgEl('line', { x1: spineX, y1: layouts[0].nodeY, x2: spineX, y2: layouts[layouts.length - 1].nodeY, stroke: '#6aa9ff', 'stroke-width': 2 }))
+        }
+        const unlocks = []
+        layouts.forEach((bl, bi) => {
+          const isLast = bi === layouts.length - 1
+          svg.appendChild(svgEl('circle', { cx: spineX, cy: bl.nodeY, r: isLast ? 5.5 : 4.5, fill: '#6aa9ff' }))
+          const valS = fmtVal(bl.v.primaryValue, unit)
+          const dS = bi === 0 ? '基线' : typeof bl.v.deltaPct === 'number' ? `${bl.v.deltaPct > 0 ? '+' : ''}${bl.v.deltaPct}%` : ''
+          svg.appendChild(svgEl('text', { x: spineX + 12, y: bl.nodeY + 3.5, fill: 'var(--orca-foreground,#e6e8ec)', 'font-size': 11, 'font-weight': 700, 'font-family': 'var(--orca-font-mono,monospace)' }, `${bl.v.version} ${valS}`))
+          if (dS) {
+            const imp = bi > 0 && typeof bl.v.deltaPct === 'number' && (pm && pm.direction === 'higher_is_better' ? bl.v.deltaPct > 0 : bl.v.deltaPct < 0)
+            svg.appendChild(svgEl('text', { x: bandX + bandW - 8, y: bl.nodeY + 3.5, fill: bi === 0 ? 'var(--orca-muted-foreground,#8b93a1)' : imp ? '#34d399' : '#f87171', 'font-size': 10, 'font-weight': 600, 'text-anchor': 'end', 'font-family': 'var(--orca-font-mono,monospace)' }, dS))
+          }
+          if (bl.items.length === 0) {
+            svg.appendChild(svgEl('text', { x: rowX, y: bl.y + headH + 11, fill: 'var(--orca-muted-foreground,#8b93a1)', 'font-size': 10 }, '尚无基于该版本的提案'))
+          }
+          for (const { p, y, midY } of bl.items) {
+            const st = TREE_STYLE[p.status] || { color: '#8b93a1', dashed: false, label: p.status }
+            svg.appendChild(svgEl('path', { d: `M ${spineX} ${bl.nodeY + 4} C ${spineX} ${midY}, ${spineX + 10} ${midY}, ${rowX} ${midY}`, fill: 'none', stroke: st.color, 'stroke-width': 1.3, ...(st.dashed ? { 'stroke-dasharray': '3,2.5' } : {}) }))
+            const g = svgEl('g')
+            g.appendChild(svgEl('title', {}, `${p.id} [${p.status}] ${p.title}`))
+            g.appendChild(svgEl('rect', { x: rowX, y, width: rowW, height: rowH, rx: 4, fill: 'var(--orca-card,#1b1e24)', stroke: `${st.color}66` }))
+            g.appendChild(svgEl('text', { x: rowX + 6, y: midY + 3.5, fill: st.color, 'font-size': 9.5, 'font-weight': 700, 'font-family': 'var(--orca-font-mono,monospace)' }, p.id))
+            const outTxt = p.status === 'adopted' && p.adoptedVersion ? `→ ${p.adoptedVersion}` : (p.rootCause && RC_SHORT[p.rootCause]) || st.label
+            const shortT = p.title.length > 13 ? `${p.title.slice(0, 12)}…` : p.title
+            g.appendChild(svgEl('text', { x: rowX + 44, y: midY + 3.5, fill: 'var(--orca-foreground,#e6e8ec)', 'font-size': 10 }, shortT))
+            g.appendChild(svgEl('text', { x: rowX + rowW - 6, y: midY + 3.5, fill: st.color, 'font-size': 9.5, 'font-weight': 600, 'text-anchor': 'end' }, outTxt))
+            svg.appendChild(g)
+            if (p.status === 'dormant' && p.unlockCandidate) unlocks.push({ p, x: rowX + rowW, y: midY })
+          }
+        })
+        if (unlocks.length > 0 && layouts.length > 0) {
+          const last = layouts[layouts.length - 1]
+          for (const u of unlocks) {
+            const cx = bandX + bandW + 14
+            svg.appendChild(svgEl('path', { d: `M ${u.x} ${u.y} C ${cx} ${u.y}, ${cx} ${last.nodeY + 6}, ${bandX + bandW - 2} ${last.nodeY + 6}`, fill: 'none', stroke: '#fbbf24', 'stroke-width': 1.4, 'stroke-dasharray': '3,2.5', 'marker-end': 'url(#sb-unlock-arr)' }))
+          }
+        }
+        svg.appendChild(svgEl('text', { x: bandX, y: curY + 8, fill: 'var(--orca-muted-foreground,#8b93a1)', 'font-size': 9.5 }, '实线:采纳/在途 · 虚线:拒绝/挂起 · 黄箭头:可解锁'))
+        treeSvgHostEl.appendChild(svg)
+      }
+
+      let activeTab = 'overview'
+      function setTab(tab) {
+        activeTab = tab
+        tabOverviewBtn.classList.toggle('active', tab === 'overview')
+        tabTimelineBtn.classList.toggle('active', tab === 'timeline')
+        tabTreeBtn.classList.toggle('active', tab === 'tree')
+        viewOverviewEl.style.display = tab === 'overview' ? 'block' : 'none'
+        viewTimelineEl.style.display = tab === 'timeline' ? 'block' : 'none'
+        viewTreeEl.style.display = tab === 'tree' ? 'block' : 'none'
+      }
+      tabOverviewBtn.addEventListener('click', () => setTab('overview'))
+      tabTimelineBtn.addEventListener('click', () => setTab('timeline'))
+      tabTreeBtn.addEventListener('click', () => setTab('tree'))
+
+      let pushCount = 0
+      let selectedProposalId = null
+      let lastSnap = null
+
+      function clear(el) {
+        while (el.firstChild) el.removeChild(el.firstChild)
+      }
+
+      function makeEl(tag, cls, text) {
+        const node = document.createElement(tag)
+        if (cls) node.className = cls
+        if (text !== undefined) node.textContent = text
+        return node
+      }
+
+      function fmtVal(val, unit) {
+        if (typeof val !== 'number') return '--'
+        const numStr = Number.isInteger(val) ? String(val) : Number(val.toFixed(2)).toString()
+        return unit ? `${numStr} ${unit}` : numStr
+      }
+
+      function fmtUnlock(uc) {
+        if (!uc) return ''
+        if (typeof uc === 'string') return uc
+        return JSON.stringify(uc)
+      }
+
+      function computeProgressPct(pm) {
+        if (!pm || typeof pm.value !== 'number' || typeof pm.baseline !== 'number' || typeof pm.target !== 'number') {
+          return 0
+        }
+        const span = pm.target - pm.baseline
+        if (span === 0) return 0
+        const raw = ((pm.value - pm.baseline) / span) * 100
+        return Math.max(0, Math.min(100, raw))
+      }
+
+      function render(snap) {
+        lastSnap = snap
+        errEl.textContent = ''
+        if (!snap || !snap.ok || !snap.board) {
+          mainlineRowEl.textContent = '未加载'
+          metaEl.textContent = snap ? `path=${snap.path}` : ''
+          errEl.textContent = snap && snap.error ? snap.error : '无快照数据'
+          return
+        }
+        const b = snap.board
+        projectTitleEl.textContent = b.project || 'Serving 看板'
+        const cardTag = b.scenario && b.scenario.experimentCard && b.scenario.experimentCard.id
+          ? `${b.scenario.experimentCard.id} v${b.scenario.experimentCard.cardVersion ?? 1} · `
+          : ''
+        metaEl.textContent = `${cardTag}rev=${b.revision ?? 0} · watch=${snap.watchHits ?? 0} · push=${pushCount}`
+        if (pathInputEl && document.activeElement !== pathInputEl) {
+          pathInputEl.value = snap.path || ''
+        }
+
+        const ml = b.mainline || {}
+        const pm = ml.primaryMetric || null
+        const ver = ml.version || '--'
+        clear(mainlineRowEl)
+        mainlineRowEl.appendChild(makeEl('span', 'ver', ver))
+
+        if (pm && pm.name) {
+          mainlineRowEl.appendChild(makeEl('span', 'metric-val', `${pm.name} ${fmtVal(pm.value, pm.unit)}`))
+          if (typeof pm.value === 'number' && typeof pm.baseline === 'number' && pm.baseline !== 0) {
+            const pct = ((pm.value - pm.baseline) / Math.abs(pm.baseline)) * 100
+            const cls =
+              Math.abs(pct) < 0.05
+                ? 'sub-meta'
+                : (pm.direction === 'higher_is_better' ? pct > 0 : pct < 0)
+                  ? 'delta-good'
+                  : 'delta-bad'
+            const sign = pct > 0 ? '+' : ''
+            mainlineRowEl.appendChild(makeEl('span', cls, `${sign}${pct.toFixed(1)}% vs V0`))
+          }
+          targetLabelEl.textContent = `目标: ${fmtVal(pm.target, pm.unit)}`
+        } else {
+          mainlineRowEl.appendChild(makeEl('span', 'muted', '主指标待填'))
+          targetLabelEl.textContent = '目标: --'
+        }
+
+        const pctProgress = computeProgressPct(pm)
+        progressFillEl.style.width = `${pctProgress.toFixed(1)}%`
+
+        const proposals = Array.isArray(b.proposals) ? b.proposals : []
+        const adopted = proposals.filter((p) => p.status === 'adopted').length
+        const dormant = proposals.filter((p) => p.status === 'dormant').length
+        const rejected = proposals.filter((p) => p.status === 'closed_rejected').length
+        clear(statsRowEl)
+        const statItems = [
+          `基线: ${pm ? fmtVal(pm.baseline, pm.unit) : '--'}`,
+          `采纳 ${adopted} / 挂起 ${dormant} / 拒绝 ${rejected} / 共 ${proposals.length}`
+        ]
+        const secMetrics = Array.isArray(ml.secondaryMetrics) ? ml.secondaryMetrics : []
+        for (const sm of secMetrics) {
+          if (sm && sm.name && typeof sm.value === 'number') {
+            statItems.push(`${sm.name}: ${fmtVal(sm.value, sm.unit)}`)
+          }
+        }
+        for (const s of statItems) statsRowEl.appendChild(makeEl('span', '', s))
+
+        // Active job
+        const job = b.activeJob || { state: 'idle' }
+        const jState = job.state || 'idle'
+        jobStateBadgeEl.className = `badge ${jState === 'blocked' ? 'b-blocked' : jState === 'running' ? 'b-running' : ''}`
+        jobStateBadgeEl.textContent = jState
+        const jobParts = []
+        if (job.experimentId) jobParts.push(job.experimentId)
+        if (job.jobId) jobParts.push(`[${job.jobId}]`)
+        if (job.summary) jobParts.push(job.summary)
+        jobSummaryEl.textContent = jobParts.length ? jobParts.join(' · ') : '暂无运行中的作业'
+
+        // Unrecorded conclusions badge
+        const unrecorded = Array.isArray(b.unrecordedNotes) ? b.unrecordedNotes.filter((u) => !u.resolved) : []
+        if (unrecorded.length > 0) {
+          unrecordedBadgeEl.style.display = 'inline-flex'
+          unrecordedBadgeEl.textContent = `未入账 ${unrecorded.length}`
+        } else {
+          unrecordedBadgeEl.style.display = 'none'
+        }
+
+        // Current topic
+        const topic = b.currentTopic
+        topicHeaderEl.textContent = topic ? `${topic.id || ''} ${topic.title || ''}`.trim() : '暂无活跃议题'
+
+        // Proposals with click-to-expand detail
+        if (!selectedProposalId && proposals.length > 0) {
+          selectedProposalId = proposals[proposals.length - 1].id
+        }
+        clear(proposalsEl)
+        if (proposals.length === 0) {
+          proposalsEl.appendChild(makeEl('div', 'muted', '暂无提案'))
+        } else {
+          const expsById = new Map((Array.isArray(b.experiments) ? b.experiments : []).map((e) => [e.id, e]))
+          for (const p of proposals) {
+            const isSel = p.id === selectedProposalId
+            const item = makeEl('div', `prop-item${isSel ? ' sel' : ''}`)
+            const head = makeEl('div', 'prop-head')
+            head.appendChild(makeEl('span', 'ref', p.id))
+            head.appendChild(makeEl('span', 'prop-title', p.title))
+            const label = STATUS_LABEL[p.status] || p.status
+            const badgeText = p.status === 'dormant' && p.unlockCandidate ? `${label} · 可解锁` : label
+            head.appendChild(makeEl('span', `badge b-${p.status}`, badgeText))
+            item.appendChild(head)
+
+            if (isSel) {
+              const detail = makeEl('div', 'detail')
+              const addKv = (k, v) => {
+                if (!v) return
+                const row = makeEl('div', 'kv')
+                row.appendChild(makeEl('b', '', k))
+                row.appendChild(makeEl('span', '', v))
+                detail.appendChild(row)
+              }
+              addKv('作者', [p.author, p.model, p.lane].filter(Boolean).join(' · '))
+              addKv('假设', p.hypothesis)
+              addKv('依据', p.rationale)
+              addKv('根因', p.rootCause)
+              if (p.unlockCondition) addKv('解锁', fmtUnlock(p.unlockCondition))
+              if (p.unlockNote) addKv('巡检', p.unlockNote)
+              if (Array.isArray(p.reviews) && p.reviews.length > 0) {
+                addKv(
+                  '意见',
+                  p.reviews.map((r) => `[${r.verdict}] ${r.reviewer}: ${r.comment}`).join('；')
+                )
+              }
+              if (Array.isArray(p.experiments) && p.experiments.length > 0) {
+                const expDesc = p.experiments
+                  .map((eid) => {
+                    const e = expsById.get(eid)
+                    return e ? `${eid}(${e.kind}:${e.status})` : eid
+                  })
+                  .join(', ')
+                addKv('实验', expDesc)
+              }
+              if (Array.isArray(p.citedKnowledge) && p.citedKnowledge.length > 0) {
+                addKv('知识', p.citedKnowledge.map((c) => `${c.sourceId}:${c.cardId}`).join('、'))
+              }
+              if (p.threadSnippet) addKv('讨论', p.threadSnippet)
+              if (p.groupRef && p.groupRef.groupId && snap.capabilities && snap.capabilities.canOpenGroupMessage) {
+                const jumpRow = makeEl('div', 'kv')
+                jumpRow.appendChild(makeEl('b', '', '定位'))
+                const jumpBtn = makeEl('button', '', '跳回原讨论')
+                jumpBtn.type = 'button'
+                jumpBtn.addEventListener('click', (ev) => {
+                  ev.stopPropagation()
+                  void orca.plugin.request('board.openGroupMessage', p.groupRef)
+                })
+                jumpRow.appendChild(jumpBtn)
+                detail.appendChild(jumpRow)
+              }
+              item.appendChild(detail)
+            }
+
+            item.addEventListener('click', () => {
+              selectedProposalId = isSel ? null : p.id
+              if (lastSnap) render(lastSnap)
+            })
+            proposalsEl.appendChild(item)
+          }
+        }
+
+        // Members strip
+        const members = Array.isArray(b.members) ? b.members : []
+        clear(membersEl)
+        if (members.length > 0) {
+          membersCardEl.style.display = 'block'
+          for (const m of members) {
+            const li = makeEl('li', 'member-row')
+            li.appendChild(makeEl('span', 'mono', m.name))
+            li.appendChild(makeEl('span', 'muted', m.detail || m.state))
+            membersEl.appendChild(li)
+          }
+        } else {
+          membersCardEl.style.display = 'none'
+        }
+
+        // Recent timeline + full timeline tab
+        const allTimeline = Array.isArray(b.timeline) ? b.timeline : []
+        timelineCountEl.textContent = `${allTimeline.length} 条`
+        clear(timelineEl)
+        const recent = allTimeline.slice(-6).reverse()
+        if (recent.length === 0) {
+          timelineEl.appendChild(makeEl('li', 'muted', '暂无时间线事件'))
+        } else {
+          for (const ev of recent) {
+            const li = makeEl('li')
+            li.appendChild(makeEl('div', '', `[${ev.lane || '-'}] ${ev.label || ''}`))
+            li.appendChild(makeEl('div', 'sub-meta', ev.at || ''))
+            timelineEl.appendChild(li)
+          }
+        }
+        renderSidebarSvgTimeline(b)
+        renderSidebarMetricChart(b)
+        renderSidebarEvolutionTree(b)
+        clear(timelineAllEl)
+        for (const ev of [...allTimeline].reverse()) {
+          const li = makeEl('li')
+          li.appendChild(makeEl('div', '', `${ev.id || ''} [${ev.lane || '-'}] ${ev.label || ''}`))
+          li.appendChild(makeEl('div', 'sub-meta', ev.at || ''))
+          timelineAllEl.appendChild(li)
+        }
+      }
+
+      orca.plugin.on('board.updated', (snap) => {
+        pushCount += 1
+        render(snap)
+      })
+
+      refreshBtn.addEventListener('click', async () => {
+        try {
+          const snap = await orca.plugin.request('board.refresh')
+          render(snap)
+        } catch (err) {
+          errEl.textContent = String(err)
+        }
+      })
+
+      switchBtn.addEventListener('click', () => {
+        const show = pathBarEl.style.display === 'none'
+        pathBarEl.style.display = show ? 'flex' : 'none'
+        if (show && lastSnap && lastSnap.path) pathInputEl.value = lastSnap.path
+      })
+
+      applyPathBtn.addEventListener('click', async () => {
+        const nextPath = (pathInputEl.value || '').trim()
+        if (!nextPath) return
+        try {
+          const snap = await orca.plugin.request('board.setPath', { path: nextPath })
+          pathBarEl.style.display = 'none'
+          render(snap)
+        } catch (err) {
+          errEl.textContent = String(err)
+        }
+      })
+
+      async function boot() {
+        try {
+          const snap = await orca.plugin.request('board.get')
+          render(snap)
+        } catch (err) {
+          errEl.textContent = String(err)
+        }
+      }
+      void boot()
+    </script>
+  </body>
+</html>
