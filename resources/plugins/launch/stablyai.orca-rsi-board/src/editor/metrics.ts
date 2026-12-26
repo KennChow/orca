@@ -31,10 +31,17 @@ export type BoardAnalytics = {
   npuRunText: string
   npuMeasuredJobCount: number
   validExperiments: number
+  qualifiedExperiments: number
+  targetMetExperiments: number
   invalidExperiments: number
   failedExperiments: number
   cancelledExperiments: number
+  activeExperiments: number
+  unverifiedExperiments: number
   pendingExperiments: number
+  historicalExperiments: number
+  historicalValidExperiments: number
+  historicalFailedExperiments: number
   totalExperiments: number
   adoptedVersionCount: number
   avgVersionMs: number | null
@@ -296,20 +303,95 @@ function computeBusinessSpan(board: BoardData, timeline: BoardTimelineItem[]): {
 
 function countExperimentOutcomes(experiments: NonNullable<BoardData['experiments']>): {
   validExperiments: number
+  qualifiedExperiments: number
+  targetMetExperiments: number
   invalidExperiments: number
   failedExperiments: number
   cancelledExperiments: number
+  activeExperiments: number
+  unverifiedExperiments: number
   pendingExperiments: number
+  historicalExperiments: number
+  historicalValidExperiments: number
+  historicalFailedExperiments: number
 } {
-  const validExperiments = experiments.filter((e) => e.verdicts?.search_valid).length
-  const invalidExperiments = experiments.filter((e) => e.verdicts && !e.verdicts.search_valid).length
-  const failedExperiments = experiments.filter((e) => !e.verdicts && e.status === 'failed').length
-  const cancelledExperiments = experiments.filter((e) => !e.verdicts && e.status === 'cancelled').length
-  const pendingExperiments = Math.max(
+  const current = experiments.filter((e) => !e.staleContract)
+  const historical = experiments.filter((e) => Boolean(e.staleContract))
+  const validExperiments = current.filter((e) => e.verdicts?.search_valid).length
+  const qualifiedExperiments = current.filter(
+    (e) => e.verdicts?.search_valid && e.verdicts?.ranking_qualified
+  ).length
+  const targetMetExperiments = current.filter(
+    (e) => e.verdicts?.search_valid && e.verdicts?.ranking_qualified && e.verdicts?.target_met
+  ).length
+  const invalidExperiments = current.filter((e) => e.verdicts && !e.verdicts.search_valid).length
+  const failedExperiments = current.filter((e) => !e.verdicts && e.status === 'failed').length
+  const cancelledExperiments = current.filter((e) => !e.verdicts && e.status === 'cancelled').length
+  const activeStates = new Set(['submitting', 'queued', 'running', 'stopping', 'blocked', 'unreconciled'])
+  const activeExperiments = current.filter((e) => !e.verdicts && activeStates.has(e.status || '')).length
+  const unverifiedExperiments = Math.max(
     0,
-    experiments.length - validExperiments - invalidExperiments - failedExperiments - cancelledExperiments
+    current.length -
+      validExperiments -
+      invalidExperiments -
+      failedExperiments -
+      cancelledExperiments -
+      activeExperiments
   )
-  return { validExperiments, invalidExperiments, failedExperiments, cancelledExperiments, pendingExperiments }
+  const historicalValidExperiments = historical.filter((e) => e.verdicts?.search_valid).length
+  const historicalFailedExperiments = historical.filter((e) => !e.verdicts && e.status === 'failed').length
+  return {
+    validExperiments,
+    qualifiedExperiments,
+    targetMetExperiments,
+    invalidExperiments,
+    failedExperiments,
+    cancelledExperiments,
+    activeExperiments,
+    unverifiedExperiments,
+    pendingExperiments: activeExperiments + unverifiedExperiments,
+    historicalExperiments: historical.length,
+    historicalValidExperiments,
+    historicalFailedExperiments
+  }
+}
+
+export function formatExperimentBreakdown(a: BoardAnalytics): string {
+  const parts: string[] = [`共 ${a.totalExperiments} 次`]
+  const prefix = a.historicalExperiments > 0 ? '当期' : ''
+  if (a.validExperiments > 0 && a.qualifiedExperiments !== a.validExperiments) {
+    parts.push(`${prefix}测量有效 ${a.validExperiments}`, `${prefix}满足约束 ${a.qualifiedExperiments}`)
+  } else {
+    parts.push(`${prefix}通过 ${a.validExperiments}`)
+  }
+  if (a.targetMetExperiments > 0) {
+    parts.push(`达标 ${a.targetMetExperiments}`)
+  }
+  if (a.failedExperiments > 0) {
+    parts.push(`${prefix}失败 ${a.failedExperiments}`)
+  }
+  if (a.cancelledExperiments > 0) {
+    parts.push(`${prefix}取消 ${a.cancelledExperiments}`)
+  }
+  if (a.invalidExperiments > 0) {
+    parts.push(`${prefix}无效 ${a.invalidExperiments}`)
+  }
+  if (a.activeExperiments > 0) {
+    parts.push(`进行中 ${a.activeExperiments}`)
+  }
+  if (a.unverifiedExperiments > 0) {
+    parts.push(`待验 ${a.unverifiedExperiments}`)
+  }
+  if (a.historicalExperiments > 0) {
+    const histSub = [
+      a.historicalValidExperiments > 0 ? `通过 ${a.historicalValidExperiments}` : null,
+      a.historicalFailedExperiments > 0 ? `失败 ${a.historicalFailedExperiments}` : null
+    ]
+      .filter(Boolean)
+      .join('、')
+    parts.push(`历史归档 ${a.historicalExperiments}${histSub ? `（${histSub}）` : ''}`)
+  }
+  return parts.join(' · ')
 }
 
 export function computeBoardAnalytics(board: BoardData): BoardAnalytics {
@@ -335,8 +417,7 @@ export function computeBoardAnalytics(board: BoardData): BoardAnalytics {
     }
   }
 
-  const { validExperiments, invalidExperiments, failedExperiments, cancelledExperiments, pendingExperiments } =
-    countExperimentOutcomes(experiments)
+  const counts = countExperimentOutcomes(experiments)
   const unlockCandidateIds = proposals
     .filter((p) => p.status === 'dormant' && p.unlockCandidate)
     .map((p) => p.id)
@@ -357,10 +438,14 @@ export function computeBoardAnalytics(board: BoardData): BoardAnalytics {
     npuRunMs,
     totalNpuMs,
     unresolvedUnrecordedCount,
-    validExperiments,
-    invalidExperiments,
-    failedExperiments,
-    cancelledExperiments,
+    validExperiments: counts.validExperiments,
+    qualifiedExperiments: counts.qualifiedExperiments,
+    targetMetExperiments: counts.targetMetExperiments,
+    invalidExperiments: counts.invalidExperiments,
+    failedExperiments: counts.failedExperiments,
+    cancelledExperiments: counts.cancelledExperiments,
+    historicalExperiments: counts.historicalExperiments,
+    historicalValidExperiments: counts.historicalValidExperiments,
     hasBaseline: history.length > 0 && typeof board.mainline?.primaryMetric?.value === 'number'
   })
 
@@ -379,11 +464,7 @@ export function computeBoardAnalytics(board: BoardData): BoardAnalytics {
     npuQueueText: formatDurationMs(npuQueueMs),
     npuRunText: formatDurationMs(npuRunMs),
     npuMeasuredJobCount: measuredJobCount,
-    validExperiments,
-    invalidExperiments,
-    failedExperiments,
-    cancelledExperiments,
-    pendingExperiments,
+    ...counts,
     totalExperiments: experiments.length,
     adoptedVersionCount,
     avgVersionMs,

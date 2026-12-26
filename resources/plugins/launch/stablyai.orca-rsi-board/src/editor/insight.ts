@@ -1,5 +1,5 @@
 // Board status & bottleneck insight builder for the wide-screen board.
-import { getJobStateLabel } from '../labels'
+import { getExperimentKindLabel, getJobStateLabel } from '../labels'
 import type { BoardData } from '../protocol'
 import { formatDurationMs } from './metrics'
 
@@ -18,21 +18,26 @@ export type BuildInsightParams = {
   totalNpuMs: number
   unresolvedUnrecordedCount: number
   validExperiments: number
+  qualifiedExperiments: number
+  targetMetExperiments: number
   invalidExperiments: number
   failedExperiments: number
   cancelledExperiments: number
+  historicalExperiments: number
+  historicalValidExperiments: number
   hasBaseline: boolean
 }
 
 function buildBaselineWaitingInsight(board: BoardData): BoardInsight {
   const exps = Array.isArray(board.experiments) ? board.experiments : []
-  const baseExp = exps.toReversed().find((e) => e.kind === 'baseline') ?? exps.at(-1) ?? null
+  const currentExps = exps.filter((e) => !e.staleContract)
+  const baseExp = currentExps.toReversed().find((e) => e.kind === 'baseline') ?? null
   if (baseExp) {
     const st = (baseExp.status || '').toLowerCase()
-    if (['submitting', 'queued', 'running'].includes(st)) {
+    if (['submitting', 'queued', 'running', 'stopping', 'unreconciled'].includes(st)) {
       return {
-        level: 'info',
-        title: '基线测量进行中',
+        level: st === 'unreconciled' ? 'warn' : 'info',
+        title: st === 'unreconciled' ? '基线投递待核实' : '基线测量进行中',
         message: `基线作业 ${baseExp.id}（${baseExp.jobId || '待分配作业号'}）当前处于「${getJobStateLabel(st)}」，等待测量完成并执行确定性校验。`
       }
     }
@@ -50,8 +55,25 @@ function buildBaselineWaitingInsight(board: BoardData): BoardInsight {
         message: `基线作业 ${baseExp.id} 已结束运行，尚待执行确定性校验以确立 V0 基线。`
       }
     }
+    if (!baseExp.verdicts.ranking_qualified) {
+      return {
+        level: 'warn',
+        title: '基线未满足实验约束',
+        message: `基线作业 ${baseExp.id} 测量有效但未满足当前实验卡约束，请核查约束阈值或重新测基线。`
+      }
+    }
   }
+  const otherActive = currentExps
+    .toReversed()
+    .find((e) =>
+      ['submitting', 'queued', 'running', 'stopping', 'unreconciled'].includes((e.status || '').toLowerCase())
+    )
   const queuedProps = (board.proposals ?? []).filter((p) => p.status === 'queued').map((p) => p.id)
+  const otherNote = otherActive
+    ? `当前运行中的是${getExperimentKindLabel(otherActive.kind)}作业 ${otherActive.id}（${getJobStateLabel(otherActive.status)}），并非基线测量。`
+    : ''
+  const staleCount = exps.length - currentExps.length
+  const staleNote = staleCount > 0 ? `另有 ${staleCount} 次历史口径归档实验不可复用。` : ''
   const waitingText =
     queuedProps.length > 0
       ? `待实施提案 ${queuedProps.join('、')} 需在确立隔离基线并完成初审后执行。`
@@ -59,7 +81,7 @@ function buildBaselineWaitingInsight(board: BoardData): BoardInsight {
   return {
     level: 'warn',
     title: '待确认基线测量',
-    message: `尚未确立 V0 基线，已提交作业 ${exps.length} 次。${waitingText}`
+    message: `尚未确立当期 V0 基线，当期已提交作业 ${currentExps.length} 次。${otherNote}${staleNote}${waitingText}`
   }
 }
 
@@ -125,10 +147,18 @@ export function buildInsight(board: BoardData, params: BuildInsightParams): Boar
   ]
     .filter(Boolean)
     .join('、')
+  const validSummary =
+    params.validExperiments !== params.qualifiedExperiments
+      ? `测量有效 ${params.validExperiments} 次（满足约束 ${params.qualifiedExperiments} 次、达标 ${params.targetMetExperiments} 次）`
+      : `校验通过 ${params.validExperiments} 次`
+  const histNote =
+    params.historicalExperiments > 0
+      ? `，历史归档 ${params.historicalExperiments} 次（通过 ${params.historicalValidExperiments} 次）`
+      : ''
   const tailNote = failSuffix ? `，${failSuffix}` : ''
   return {
     level: 'info',
     title: '实验进展正常',
-    message: `主线位于 ${board.mainline?.version || 'V0'}，校验通过 ${params.validExperiments} 次（无效 ${params.invalidExperiments} 次${tailNote}），${npuSummary}。`
+    message: `主线位于 ${board.mainline?.version || 'V0'}，${validSummary}（无效 ${params.invalidExperiments} 次${tailNote}）${histNote}，${npuSummary}。`
   }
 }

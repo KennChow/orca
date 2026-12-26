@@ -1,7 +1,7 @@
 // Local Markdown summary report exporter for the RSI board.
 import { getRootCauseLabel, getStatusLabel } from '../labels'
 import type { BoardData } from '../protocol'
-import { computeBoardAnalytics } from './metrics'
+import { computeBoardAnalytics, formatExperimentBreakdown } from './metrics'
 
 function fmtMetricVal(val: number | null | undefined, unit?: string): string {
   if (typeof val !== 'number') {
@@ -92,7 +92,7 @@ export function buildBoardMarkdownReport(board: BoardData, trackName = 'main'): 
   const shareText =
     analytics.npuQueueSharePct !== null ? `（排队占比 ${analytics.npuQueueSharePct}%）` : ''
   lines.push(
-    `- **历时与作业**：实验历时 ${analytics.wallElapsedText} · 共 ${analytics.totalExperiments} 次作业（通过 ${analytics.validExperiments} / 失败 ${analytics.failedExperiments} / 无效 ${analytics.invalidExperiments}）· NPU 运行 ${analytics.npuRunText} / 排队 ${analytics.npuQueueText}${shareText}`
+    `- **历时与作业**：实验历时 ${analytics.wallElapsedText} · ${formatExperimentBreakdown(analytics)} · NPU 运行 ${analytics.npuRunText} / 排队 ${analytics.npuQueueText}${shareText}`
   )
   lines.push(`- **${analytics.insight.title}**：${analytics.insight.message}`, '')
 

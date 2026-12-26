@@ -83,6 +83,7 @@ export const JOB_STATE_LABELS: Record<string, string> = {
   pending: '排队中',
   running: '运行中',
   stopping: '停止中',
+  unreconciled: '待核实',
   blocked: '阻塞',
   completed: '已完成',
   done: '已完成',

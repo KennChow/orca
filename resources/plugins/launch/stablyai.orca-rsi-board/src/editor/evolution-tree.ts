@@ -189,8 +189,14 @@ function renderProposalRow(
     rightBadge = getRootCauseLabel(prop.rootCause, board)
   }
 
-  const displayTitle = isRetestAttempt && retestLabel ? `${retestLabel} · ${prop.title || ''}` : prop.title || ''
-  const badgeReserve = Math.min(148, rightBadge.length * 9.5 + 18)
+  // Keep experiment IDs (e.g. E-006 / E-010/E-011) at the front so they are NEVER truncated; actionTag appears once in rightBadge
+  const displayTitle =
+    isRetestAttempt && item.attemptExpIds
+      ? `${item.attemptExpIds} · ${prop.title || ''}`
+      : isRetestAttempt && retestLabel
+        ? `${retestLabel} · ${prop.title || ''}`
+        : prop.title || ''
+  const badgeReserve = Math.min(168, rightBadge.length * 9.5 + 20)
   const titleAvailPx = Math.max(60, rowW - 56 - badgeReserve)
   const maxChars = Math.max(8, Math.floor(titleAvailPx / 10.5))
   g.append(

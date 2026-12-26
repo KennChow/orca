@@ -103,11 +103,17 @@ export function resolveBoardForTrack(
   })
   const activeJobBelongs =
     !board.activeJob?.experimentId || experiments.some((e) => e.id === board.activeJob?.experimentId)
+  const trackCurrentTopic =
+    (board.currentTopic && topics.find((t) => t.id === board.currentTopic?.id)) ||
+    topics.toReversed().find((t) => t.status === 'active') ||
+    topics.at(-1) ||
+    null
   return {
     activeTrack,
     board: {
       ...board,
       mainline: trackMainline ?? board.mainline,
+      currentTopic: trackCurrentTopic,
       topics,
       proposals,
       experiments,

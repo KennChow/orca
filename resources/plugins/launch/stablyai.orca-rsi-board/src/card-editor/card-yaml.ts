@@ -316,7 +316,7 @@ function serializeSectionMap(
     }
   }
   if (merged.every(([, v]) => isInlineSafeVal(v))) {
-    return [`${key}: ${formatInlineMap(merged)}`]
+    return [`${key}: ${formatInlineMap(merged, true)}`]
   }
   return serializeYamlField(key, Object.fromEntries(merged), 0)
 }
@@ -325,10 +325,11 @@ function appendEntriesWithExtra(
   entries: [string, unknown][],
   extra?: Record<string, unknown>
 ): [string, unknown][] {
+  const base = entries.filter(([, v]) => v !== undefined && v !== null && v !== '')
   if (!extra) {
-    return entries
+    return base
   }
-  return [...entries, ...Object.entries(extra)]
+  return [...base, ...Object.entries(extra).filter(([, v]) => v !== undefined)]
 }
 
 export function serializeCardYaml(card: ExperimentCardDraft): string {
@@ -406,7 +407,8 @@ export function serializeCardYaml(card: ExperimentCardDraft): string {
           ['max', g.max]
         ],
         g.extra
-      )
+      ),
+      true
     )
   )
   lines.push(`guards: [${guardsFormatted.join(', ')}]`)
@@ -422,7 +424,8 @@ export function serializeCardYaml(card: ExperimentCardDraft): string {
             ['direction', s.direction?.trim() || undefined]
           ],
           s.extra
-        )
+        ),
+        true
       )
     )
     lines.push(`secondary_metrics: [${secFormatted.join(', ')}]`)

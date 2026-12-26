@@ -365,8 +365,10 @@ function formatFlowValue(val: unknown): string {
   return formatFlowScalar(val)
 }
 
-export function formatInlineMap(entries: [string, unknown][]): string {
-  const filtered = entries.filter(([, v]) => v !== undefined && v !== null && v !== '')
+export function formatInlineMap(entries: [string, unknown][], preserveEmpty = false): string {
+  const filtered = preserveEmpty
+    ? entries.filter(([, v]) => v !== undefined)
+    : entries.filter(([, v]) => v !== undefined && v !== null && v !== '')
   return `{${filtered.map(([k, v]) => `${formatFlowScalar(k)}: ${formatFlowValue(v)}`).join(', ')}}`
 }
 
