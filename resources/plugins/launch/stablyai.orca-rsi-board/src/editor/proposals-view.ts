@@ -50,8 +50,7 @@ export function renderProposalTable(
     [`自测${unitSuffix}`, 'num nowrap'],
     [`复测${unitSuffix}`, 'num nowrap'],
     ['状态', 'nowrap'],
-    ['根因', 'nowrap'],
-    ['结论摘要', '']
+    ['根因', 'nowrap']
   ]
   for (const [label, cls] of headers) {
     hrow.append(el('th', cls || undefined, label))
@@ -62,7 +61,7 @@ export function renderProposalTable(
   if (filtered.length === 0) {
     const tr = el('tr')
     const td = el('td', 'muted', '当前筛选条件下暂无提案')
-    td.colSpan = 7
+    td.colSpan = 6
     tr.append(td)
     tbody.append(tr)
   } else {
@@ -85,9 +84,7 @@ export function renderProposalTable(
         td4.append(star)
       }
       const td5 = el('td', 'nowrap', getRootCauseLabel(p.rootCause, board))
-      const td6 = el('td')
-      td6.append(el('div', 'clamp4', p.rationale || p.hypothesis || ''))
-      tr.append(td1, td2, tdCand, tdRetest, td4, td5, td6)
+      tr.append(td1, td2, tdCand, tdRetest, td4, td5)
       const select = () => opts.onSelectProposal(p.id)
       tr.addEventListener('click', select)
       attachKeyboardActivate(tr, select)
