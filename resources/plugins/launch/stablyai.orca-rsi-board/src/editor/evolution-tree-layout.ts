@@ -5,6 +5,7 @@ export type BandItem = {
   prop: BoardProposal
   isRetestAttempt: boolean
   retestLabel?: string
+  attemptTag?: string
 }
 
 export type BandLayout = {
@@ -94,6 +95,7 @@ export function computeBandLayouts(
       grouped.get(ver)?.push({
         prop: p,
         isRetestAttempt: true,
+        attemptTag: actionTag,
         retestLabel: `在 ${ver} ${actionTag}（${info.eids.join('/')}）`
       })
     }
