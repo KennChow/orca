@@ -14,6 +14,7 @@ import { discoverStoredBotGroups } from '../../../bots/groups/bot-group-runtime-
 import { loadBotSubsystems } from '../../construction/bot-subsystems-slot'
 import { loadOrchestrationDbClass } from '../../orchestration/db/orchestration-db-class'
 import type { OrcaRuntimeService } from '../../orca-runtime'
+import { isLocalOwnerCliCaller } from '../callers/rpc-caller-identity'
 import { defineMethod, type RpcContext } from '../core'
 
 async function botGroups(runtime: OrcaRuntimeService) {
@@ -22,9 +23,13 @@ async function botGroups(runtime: OrcaRuntimeService) {
   return bots.runtimeBotGroups(runtime)
 }
 
-/** Rooms are run by their human owner, on the desktop or a paired device. */
+/** Rooms are run by their human owner, on desktop, paired device, or direct local owner CLI. */
 export function assertBotGroupOwner(context: Pick<RpcContext, 'caller'>): void {
-  if (context.caller?.kind === 'desktop' || context.caller?.kind === 'paired-device') {
+  if (
+    context.caller?.kind === 'desktop' ||
+    (context.caller?.kind === 'paired-device' && context.caller.agent !== true) ||
+    isLocalOwnerCliCaller(context.caller)
+  ) {
     return
   }
   throw new Error(

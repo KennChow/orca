@@ -5,6 +5,12 @@ import { BotCreate } from '../../../../shared/rpc-contract/bots-params'
 import { botFirstKickoff } from '../../../../shared/bots/create/bot-import'
 import { botMadeForWorkspacesKickoff } from '../../../../shared/bots/workspaces/bot-made-for-workspaces'
 import { runtimeBotChats } from '../../../bots/chats/bot-chat-session'
+import { relinkBotSkills } from '../../../bots/skills/bot-skill-projects'
+import {
+  getBotProjectDisabledSkills,
+  mergeBotEffectiveSkillRepoIds
+} from '../../../bots/workspaces/bot-project-runtime-env'
+import { isLocalOwnerCliCaller } from '../callers/rpc-caller-identity'
 import { ownerOnly } from './bots-caller-gates'
 import { createBotFromShare } from '../../../bots/sharing/bot-share-create'
 import {
@@ -20,16 +26,19 @@ export const BOT_CREATE_METHOD = defineMethod({
   share: 'not-shared',
   params: BotCreate,
   handler: async (
-    { handOff, takingOver, fromOffer, fromShare, fromTemplate, ...params },
+    { handOff, takingOver, noKickoff, fromOffer, fromShare, fromTemplate, ...params },
     context
   ) => {
     const { runtime } = context
     runtime.bots.assertEnabled()
-    // A bot proposes new bots (`bot create --offer`); only its owner creates one, in Orca.
-    ownerOnly(
-      context,
-      'A bot can’t create a bot. Propose one with `orca bot create --offer`; your owner creates it from the card.'
-    )
+    // Direct local owner CLI may create a bot; offer/share acceptance and bot callers stay desktop/phone ownerOnly.
+    const directLocalOwner = isLocalOwnerCliCaller(context.caller) && !fromOffer && !fromShare
+    if (!directLocalOwner) {
+      ownerOnly(
+        context,
+        'A bot can’t create a bot. Propose one with `orca bot create --offer`; your owner creates it from the card.'
+      )
+    }
     let bot: Bot
     if (fromShare) {
       bot = await createBotFromShare(botShareCreateDeps(runtime), { ...params, fromShare })
@@ -60,11 +69,26 @@ export const BOT_CREATE_METHOD = defineMethod({
     } else {
       bot = await runtime.bots.create(params)
     }
+    if (bot.skillProjects?.length) {
+      const repos = runtime.listRepos()
+      const projectStore = {
+        getRepo: (repoId: string) => repos.find((entry) => entry.id === repoId),
+        getProjects: () => runtime.listProjects(),
+        getProjectHostSetups: () => runtime.listVisibleProjectHostSetups()
+      }
+      const effectiveSkillProjects = mergeBotEffectiveSkillRepoIds(bot, projectStore)
+      const disabledSkills = getBotProjectDisabledSkills(bot, projectStore)
+      await relinkBotSkills(
+        { ...bot, skillProjects: effectiveSkillProjects },
+        repos,
+        disabledSkills
+      )
+    }
     if (bot.projectId) {
       runtime.notifyMcpServersChanged?.()
     }
-    // Made in Hand to bot: its first turn is the hand-over, once the workspace is under its home.
-    if (takingOver) {
+    // Made in Hand to bot or scripted without kickoff: skip the automatic first greeting turn.
+    if (takingOver || noKickoff) {
       return { bot }
     }
     // The bot speaks first: its first-run rules turn this into a greeting. Made for workspaces, it then

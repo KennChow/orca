@@ -1,8 +1,12 @@
-// `orca bot create --offer`: shows the owner a card proposing a new bot, which creates nothing until
-// they press Create bot. Creating a bot is the owner's, in Orca.
+// `orca bot create`: local owner creates a bot directly, or a bot proposes one via `--offer`.
+import { readFile } from 'node:fs/promises'
+import { resolve } from 'node:path'
 import * as z from 'zod'
-import { readInjectedAgentSessionId } from '../../shared/agent-session/lifecycle/launch/agent-session-caller-env'
-import { BOT_AGENTS, isBotAgent, type BotAgent } from '../../shared/bot-types'
+import {
+  isAgentSessionProcessEnv,
+  readInjectedAgentSessionId
+} from '../../shared/agent-session/lifecycle/launch/agent-session-caller-env'
+import { BOT_AGENTS, isBotAgent, type Bot, type BotAgent } from '../../shared/bot-types'
 import {
   BOTS_CREATE_OFFER_AGENT_RUNTIME_CAPABILITY,
   BOTS_CREATE_OFFER_DESTINATION_RUNTIME_CAPABILITY,
@@ -23,6 +27,7 @@ import { RuntimeClientError } from '../runtime/connection/types'
 import type { RuntimeClient } from '../runtime/client'
 import { callBots } from './bot'
 import { handedWorkspacesOf } from './bot-create-workspaces'
+import { resolveSkillProjectRepoIds } from './bot-skill-project-args'
 
 const OfferHostStatus = z.object({ capabilities: z.array(z.string()).optional() })
 
@@ -143,15 +148,65 @@ async function offer({ flags, client, json }: Parameters<CommandHandler>[0]): Pr
   printResult(result, json, (value) => value.message)
 }
 
+async function directCreate({
+  flags,
+  client,
+  cwd,
+  json
+}: Parameters<CommandHandler>[0]): Promise<void> {
+  if (isAgentSessionProcessEnv(process.env)) {
+    throw new RuntimeClientError(
+      'invalid_argument',
+      'A bot can’t create a bot. Propose one with --offer; your owner creates it from the card.'
+    )
+  }
+  if (client.isRemote) {
+    throw new RuntimeClientError(
+      'invalid_argument',
+      'Run direct `orca bot create` on the host where the bot lives, or pass --offer from a bot chat.'
+    )
+  }
+  const name = getRequiredStringFlag(flags, 'name')
+  const agent = agentFlag(getOptionalStringFlag(flags, 'agent'))
+  const model = getPresentStringFlag(flags, 'model')
+  const effort = getPresentStringFlag(flags, 'effort')
+  if (model?.trim() === '' || effort?.trim() === '') {
+    throw new RuntimeClientError('invalid_argument', 'Invalid launch choice')
+  }
+  const launch =
+    model !== undefined || effort !== undefined
+      ? applyBotAgentSetupEdit({ agent }, { kind: 'set', model, effort })?.launch
+      : undefined
+  const skillSelectors = getRepeatedStringFlag(flags, 'skill-project')
+  const skillProjects =
+    skillSelectors.length > 0
+      ? await resolveSkillProjectRepoIds(client, skillSelectors, cwd)
+      : undefined
+  const soulFile = getOptionalStringFlag(flags, 'soul-file')
+  const soul = soulFile ? await readFile(resolve(cwd, soulFile), 'utf8') : undefined
+  const noKickoff = flags.get('no-kickoff') === true
+  const result = await callBots<{ bot: Bot }>(client, 'bots.create', {
+    name,
+    ...(agent ? { agent } : {}),
+    ...(launch ? { launch } : {}),
+    ...(skillProjects?.length ? { skillProjects } : {}),
+    ...(soul !== undefined ? { soul } : {}),
+    ...(noKickoff ? { noKickoff: true } : {})
+  })
+  printResult(
+    result,
+    json,
+    ({ bot }) =>
+      `Created bot ${bot.name} (${bot.id}) on ${bot.agent} in ~/.orca/bots/${bot.folder}.`
+  )
+}
+
 export const BOT_CREATE_HANDLERS: Record<string, CommandHandler> = {
   'bot create': async (context) => {
-    // Only the owner creates a bot, in Orca; from the CLI a bot can only propose one.
-    if (!context.flags.has('offer')) {
-      throw new RuntimeClientError(
-        'invalid_argument',
-        'A bot can’t create a bot. Propose one with --offer; your owner creates it from the card.'
-      )
+    if (context.flags.has('offer')) {
+      await offer(context)
+      return
     }
-    await offer(context)
+    await directCreate(context)
   }
 }
