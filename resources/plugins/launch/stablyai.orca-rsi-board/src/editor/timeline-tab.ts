@@ -81,7 +81,8 @@ function renderKpiStrip(board: BoardData, analytics: BoardAnalytics): HTMLElemen
   const expBreakdown = [
     `共 ${analytics.totalExperiments} 次`,
     `通过 ${analytics.validExperiments}`,
-    analytics.failedExperiments > 0 ? `启动失败 ${analytics.failedExperiments}` : null,
+    analytics.failedExperiments > 0 ? `失败 ${analytics.failedExperiments}` : null,
+    analytics.cancelledExperiments > 0 ? `取消 ${analytics.cancelledExperiments}` : null,
     analytics.invalidExperiments > 0 ? `无效 ${analytics.invalidExperiments}` : null,
     analytics.pendingExperiments > 0 ? `待验 ${analytics.pendingExperiments}` : null,
     jobLabel

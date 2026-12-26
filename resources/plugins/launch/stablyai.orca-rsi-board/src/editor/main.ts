@@ -16,6 +16,7 @@ import {
   buildQueueQuery,
   downloadLocalFile,
   fmtShortClock,
+  makeQueueErrorSnapshot,
   resolveBoardForTrack as filterBoardForTrack
 } from './track-filter'
 
@@ -91,23 +92,7 @@ async function requestNpuQueue(board: BoardData, force = false): Promise<void> {
     }
   } catch (err) {
     if (ui.npuQueueQueryKey === key) {
-      ui.npuQueue = {
-        ok: false,
-        configured: true,
-        sshTarget: query.sshTarget ?? null,
-        sshUser: query.sshUser ?? null,
-        queueTool: query.queueTool ?? 'qrun-next',
-        fetchedAt: new Date().toISOString(),
-        activeCount: 0,
-        queuedCount: 0,
-        blockedCount: 0,
-        totalCount: 0,
-        cards: [],
-        activeJobs: [],
-        recentJobs: [],
-        error: err instanceof Error ? err.message : '无法调用插件 Worker 获取服务器队列',
-        recoveryCommand: query.sshTarget ? `ssh -MNf ${query.sshTarget}` : null
-      }
+      ui.npuQueue = makeQueueErrorSnapshot(query, err)
     }
   } finally {
     ui.npuQueueLoading = false
@@ -401,12 +386,16 @@ function renderTopbar(rawBoard: BoardData, board: BoardData, parsed: ParsedBoard
   const diagPop = el('div', 'diag-pop')
   const btnRow = el('div')
   btnRow.style.cssText = 'display:flex;gap:6px;margin-bottom:6px;flex-wrap:wrap'
-  const exportMdBtn = el('button', 'pill-btn', '导出摘要 (.md)')
+  const exportMdBtn = el('button', 'pill-btn', '导出当前路线摘要 (.md)')
   exportMdBtn.type = 'button'
   exportMdBtn.addEventListener('click', () => {
-    downloadLocalFile(`board-summary-${ui.trackFilter}-rev${board.revision ?? 0}.md`, buildBoardMarkdownReport(board), 'text/markdown;charset=utf-8')
+    downloadLocalFile(
+      `board-summary-${ui.trackFilter}-rev${board.revision ?? 0}.md`,
+      buildBoardMarkdownReport(board, ui.trackFilter),
+      'text/markdown;charset=utf-8'
+    )
   })
-  const exportJsonBtn = el('button', 'pill-btn', '导出 JSON')
+  const exportJsonBtn = el('button', 'pill-btn', '导出全部路线数据 (.json)')
   exportJsonBtn.type = 'button'
   exportJsonBtn.addEventListener('click', () => {
     downloadLocalFile(`board-snapshot-rev${board.revision ?? 0}.json`, parsed.raw, 'application/json;charset=utf-8')

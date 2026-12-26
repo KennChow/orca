@@ -229,7 +229,11 @@ export function buildTimelineSvg(board: BoardData): SVGSVGElement {
     )
   })
 
-  const lastLabelRightByLane = new Map<number, number>()
+  // Two-pass rendering: draw ALL event bars first, then foreground labels that do not collide with any bar or prior label
+  const barLayer = svgEl('g')
+  const labelLayer = svgEl('g')
+  const placedBoxes: { laneIdx: number; x1: number; x2: number; y: number; refId?: string }[] = []
+
   items.forEach((ev, idx) => {
     const laneIdx = Math.max(0, lanes.indexOf(ev.lane || 'unknown'))
     const startMs = parseMs(ev.startAt || ev.at)
@@ -245,6 +249,7 @@ export function buildTimelineSvg(board: BoardData): SVGSVGElement {
         w = Math.max(16, xForMs(nextMs, idx + 1) - x1)
       }
     }
+    const clampedW = Math.max(6, Math.min(w, width - rightPad - x1))
     const y = topPad + laneIdx * rowH + 7
     const color = CATEGORY_COLORS[ev.category || ''] || '#6aa9ff'
     const g = svgEl('g')
@@ -253,35 +258,50 @@ export function buildTimelineSvg(board: BoardData): SVGSVGElement {
       svgEl('rect', {
         x: x1,
         y,
-        width: Math.min(w, width - rightPad - x1),
+        width: clampedW,
         height: rowH - 14,
         rx: 4,
         fill: color,
-        'fill-opacity': 0.85
+        'fill-opacity': 0.86
       })
     )
-    if (ev.refId) {
-      const labelX = x1 + Math.min(w, 60) + 4
-      const labelW = ev.refId.length * 6.2 + 8
-      const prevRight = lastLabelRightByLane.get(laneIdx) ?? -Infinity
-      if (labelX >= prevRight + 4 && labelX + labelW <= width - rightPad + 8) {
-        g.append(
-          svgEl(
-            'text',
-            {
-              x: labelX,
-              y: y + (rowH - 14) / 2 + 3.5,
-              fill: 'var(--orca-muted-foreground, #a5adbd)',
-              'font-size': 9.5
-            },
-            ev.refId
-          )
-        )
-        lastLabelRightByLane.set(laneIdx, labelX + labelW)
-      }
-    }
-    svg.append(g)
+    barLayer.append(g)
+    placedBoxes.push({ laneIdx, x1, x2: x1 + clampedW, y, refId: ev.refId })
   })
+
+  const lastLabelRightByLane = new Map<number, number>()
+  for (const box of placedBoxes) {
+    if (!box.refId) {
+      continue
+    }
+    const labelX = box.x2 + 4
+    const labelW = box.refId.length * 6 + 6
+    const prevRight = lastLabelRightByLane.get(box.laneIdx) ?? -Infinity
+    const overlapsLaterBar = placedBoxes.some(
+      (other) =>
+        other !== box &&
+        other.laneIdx === box.laneIdx &&
+        other.x1 < labelX + labelW &&
+        other.x2 > labelX - 2
+    )
+    if (!overlapsLaterBar && labelX >= prevRight + 4 && labelX + labelW <= width - rightPad + 8) {
+      labelLayer.append(
+        svgEl(
+          'text',
+          {
+            x: labelX,
+            y: box.y + (rowH - 14) / 2 + 3.5,
+            fill: 'var(--orca-foreground, #c9d1de)',
+            'fill-opacity': 0.82,
+            'font-size': 9.5
+          },
+          box.refId
+        )
+      )
+      lastLabelRightByLane.set(box.laneIdx, labelX + labelW)
+    }
+  }
+  svg.append(barLayer, labelLayer)
 
   return svg
 }

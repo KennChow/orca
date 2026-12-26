@@ -59,41 +59,55 @@ async function readEnvYamlFallback(
   return null
 }
 
+function trimStr(value: string | null | undefined): string {
+  return (value || '').trim()
+}
+
+function pickPrimaryTarget(
+  settingsOverride: string,
+  queryTarget: string,
+  boardTarget: string
+): { sshTarget: string | null; targetSource: BoardNpuTargetSource } {
+  if (settingsOverride) {
+    return { sshTarget: settingsOverride, targetSource: 'settings' }
+  }
+  if (queryTarget) {
+    return { sshTarget: queryTarget, targetSource: 'query' }
+  }
+  if (boardTarget) {
+    return { sshTarget: boardTarget, targetSource: 'board' }
+  }
+  return { sshTarget: null, targetSource: 'none' }
+}
+
 export async function resolveNpuServer(options: {
   board?: BoardData | null
   boardPath?: string | null
   query?: BoardNpuQueueQuery | null
   settingsTarget?: string | null
 }): Promise<ResolvedNpuServer> {
-  const settingsOverride = (options.settingsTarget || '').trim()
-  const queryTarget = (options.query?.sshTarget || '').trim()
-  const boardServer = options.board?.scenario?.envServer
-  const boardTarget = (boardServer?.sshTarget || '').trim()
+  const query = options.query ?? null
+  const settingsOverride = trimStr(options.settingsTarget)
+  const queryTarget = trimStr(query?.sshTarget)
+  const hasDocumentContext = Boolean(query?.fromEditor || query?.envName || query?.cardPath || queryTarget)
+  // Do NOT fall back to sidebar's lastBoardData when the request comes from a specific editor document!
+  const fallbackBoard = hasDocumentContext ? null : options.board ?? null
+  const boardServer = fallbackBoard?.scenario?.envServer ?? null
 
-  let sshTarget: string | null = null
-  let targetSource: BoardNpuTargetSource = 'none'
-  if (settingsOverride) {
-    sshTarget = settingsOverride
-    targetSource = 'settings'
-  } else if (queryTarget) {
-    sshTarget = queryTarget
-    targetSource = 'query'
-  } else if (boardTarget) {
-    sshTarget = boardTarget
-    targetSource = 'board'
-  }
-
-  let sshUser = (options.query?.sshUser || '').trim() || (boardServer?.sshUser || '').trim() || null
-  let queueTool =
-    (options.query?.queueTool || '').trim() || (boardServer?.queueTool || '').trim() || 'qrun-next'
+  let { sshTarget, targetSource } = pickPrimaryTarget(
+    settingsOverride,
+    queryTarget,
+    trimStr(boardServer?.sshTarget)
+  )
+  let sshUser = trimStr(query?.sshUser) || trimStr(boardServer?.sshUser) || null
+  let queueTool = trimStr(query?.queueTool) || trimStr(boardServer?.queueTool) || 'qrun-next'
 
   if (!sshTarget) {
-    const envName = options.query?.envName || options.board?.scenario?.experimentCard?.env || null
-    const fromEnv = await readEnvYamlFallback(envName, [
-      options.query?.cardPath,
-      options.board?.scenario?.experimentCard?.path,
-      options.boardPath
-    ])
+    const envName = query?.envName || fallbackBoard?.scenario?.experimentCard?.env || null
+    const anchors = hasDocumentContext
+      ? [query?.cardPath]
+      : [query?.cardPath, fallbackBoard?.scenario?.experimentCard?.path, options.boardPath]
+    const fromEnv = await readEnvYamlFallback(envName, anchors)
     if (fromEnv?.sshTarget) {
       sshTarget = fromEnv.sshTarget
       targetSource = 'env_yaml'
@@ -182,15 +196,25 @@ export async function fetchNpuQueueSnapshot(
 
     const parsedList = parseQrunListOutput(listRaw, server.sshUser)
     const parsedCards = enrichCardsWithJobs(parseQrunDevicesJson(devicesRaw), parsedList.activeJobs)
-    if (parsedCards.length === 0 && !parsedList.recognized) {
+    const busyOrBlockedCards = parsedCards.filter((c) => c.state === 'busy' || c.state === 'blocked').length
+    if (!parsedList.recognized) {
       return makeEmptySnapshot(server, fetchedAt, {
         configured: true,
         sshTarget: target,
         queueTool: tool,
-        error: `无法识别 ${target} 返回的 ${tool} 队列格式，已暂停按空闲展示（输出片段：${listRaw.trim().slice(0, 80) || '空输出'}）`,
+        cards: parsedCards,
+        listRecognized: false,
+        listIncomplete: true,
+        error:
+          parsedCards.length > 0
+            ? `已读取 ${target} 卡槽状态（占用/阻塞 ${busyOrBlockedCards} 张），但无法识别 ${tool} 作业列表输出，队列状态未知，请刷新核查`
+            : `无法识别 ${target} 返回的 ${tool} 队列格式，已暂停按空闲展示（输出片段：${listRaw.trim().slice(0, 80) || '空输出'}）`,
         recoveryCommand: `ssh ${target} "${tool} list"`
       })
     }
+    const listIncomplete =
+      (parsedList.activeCount > 0 || parsedList.queuedCount > 0 || parsedList.blockedCount > 0 || busyOrBlockedCards > 0) &&
+      parsedList.activeJobs.length === 0
     return {
       ok: true,
       configured: true,
@@ -206,6 +230,8 @@ export async function fetchNpuQueueSnapshot(
       cards: parsedCards,
       activeJobs: parsedList.activeJobs,
       recentJobs: parsedList.recentJobs,
+      listRecognized: true,
+      listIncomplete,
       error: null,
       recoveryCommand: null
     }

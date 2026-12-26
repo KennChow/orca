@@ -27,24 +27,26 @@ function fmtDeltaPct(val: number | null | undefined, refVal: number | null | und
 }
 
 function formatGuardSummary(board: BoardData, exp: BoardExperiment): string | null {
+  const scenarioGuards = board.scenario?.guards ?? []
   if (Array.isArray(exp.guardResults) && exp.guardResults.length > 0) {
     return exp.guardResults
       .map((g) => {
+        const meta = scenarioGuards.find((sg) => (sg.key || sg.metric) === g.metric)
+        const unit = meta?.unit ? ` ${meta.unit}` : ''
         const limit =
           typeof g.max === 'number'
-            ? `上限 ${g.max}`
+            ? `上限 ${g.max}${unit}`
             : typeof g.min === 'number'
-              ? `下限 ${g.min}`
+              ? `下限 ${g.min}${unit}`
               : ''
-        const valStr = typeof g.value === 'number' ? Number(g.value.toFixed(2)).toString() : '--'
-        return `${g.name || g.metric} ${valStr}${limit ? `（${limit}，${g.passed ? '通过' : '超限'}）` : ''}`
+        const valStr = typeof g.value === 'number' ? `${g.value.toFixed(2)}${unit}` : '--'
+        return `${g.name || meta?.name || g.metric} ${valStr}${limit ? `（${limit}，${g.passed ? '通过' : '超限'}）` : ''}`
       })
       .join(' · ')
   }
-  const guards = board.scenario?.guards ?? []
-  if (guards.length > 0 && exp.recomputedMetrics) {
+  if (scenarioGuards.length > 0 && exp.recomputedMetrics) {
     const parts: string[] = []
-    for (const g of guards) {
+    for (const g of scenarioGuards) {
       const key = g.key || g.metric
       if (!key) {
         continue
@@ -77,13 +79,13 @@ function formatAccuracySummary(board: BoardData, exp: BoardExperiment): string |
   if (det && Array.isArray(det.checks) && det.checks.length > 0) {
     const cc = det.checks.find((c) => c.check === 'correct_count')
     const ec = det.checks.find((c) => c.check === 'error_count')
-    const total = det.samplesCount ? `/${det.samplesCount}` : ''
+    const total = typeof det.samplesCount === 'number' && det.samplesCount > 0 ? `/${det.samplesCount}` : '（样本总数缺失）'
     const parts: string[] = []
     if (cc && typeof cc.value === 'number') {
       parts.push(`答对 ${cc.value}${total}`)
     }
     if (ec && typeof ec.value === 'number') {
-      parts.push(`错误 ${ec.value}`)
+      parts.push(`请求错误 ${ec.value}`)
     }
     if (parts.length > 0) {
       return `${parts.join('，')}（${det.passed ? '通过' : '未通过'}）`
@@ -139,6 +141,33 @@ function renderDrawerHeader(
   return head
 }
 
+function resolveComparisonReference(
+  board: BoardData,
+  prop: BoardProposal
+): { label: string; ver: string; val: number | null; currentNote: string | null } {
+  const pm = board.mainline?.primaryMetric
+  const mlVer = board.mainline?.version || 'V0'
+  const mlVal = pm?.value ?? null
+  const history = board.mainline?.history ?? []
+  if (prop.status === 'adopted' && prop.adoptedVersion) {
+    const adoptedIdx = history.findIndex((h) => h.version === prop.adoptedVersion || h.proposalId === prop.id)
+    if (adoptedIdx > 0) {
+      const parentEntry = history[adoptedIdx - 1]
+      const currentNote =
+        mlVer !== prop.adoptedVersion && typeof mlVal === 'number'
+          ? `当前主线 ${mlVer}：${fmtVal(mlVal, pm?.unit)}`
+          : null
+      return {
+        label: `当时父版本（${parentEntry.version}）`,
+        ver: parentEntry.version,
+        val: parentEntry.primaryValue ?? null,
+        currentNote
+      }
+    }
+  }
+  return { label: `当前最佳（${mlVer}）`, ver: mlVer, val: mlVal, currentNote: null }
+}
+
 function renderDecisionSummaryCard(
   board: BoardData,
   prop: BoardProposal,
@@ -150,8 +179,7 @@ function renderDecisionSummaryCard(
 
   const pm = board.mainline?.primaryMetric
   const unit = pm?.unit
-  const mlVer = board.mainline?.version || 'V0'
-  const mlVal = pm?.value ?? null
+  const ref = resolveComparisonReference(board, prop)
   const primaryExp = latestRetest || latestCand
 
   const grid = el('div', 'cmp-grid')
@@ -160,18 +188,21 @@ function renderDecisionSummaryCard(
     cell.append(el('div', 'sub', label), el('div', 'mono cmp-val', val))
     grid.append(cell)
   }
-  addCell(`当前最佳（${mlVer}）`, fmtVal(mlVal, unit))
+  addCell(ref.label, fmtVal(ref.val, unit))
   addCell(latestCand ? `候选自测（${latestCand.id}）` : '候选自测', fmtVal(latestCand?.primaryValue, unit))
   addCell(
     latestRetest ? `独立复测（${latestRetest.id}）` : '独立复测',
     fmtVal(latestRetest?.primaryValue, unit)
   )
-  const deltaStr = fmtDeltaPct(primaryExp?.primaryValue, mlVal)
+  const deltaStr = fmtDeltaPct(primaryExp?.primaryValue, ref.val)
   addCell(
-    latestRetest ? `复测相对 ${mlVer}` : latestCand ? `自测相对 ${mlVer}` : '相对主线',
+    latestRetest ? `复测相对 ${ref.ver}` : latestCand ? `自测相对 ${ref.ver}` : '相对基线',
     deltaStr || '--'
   )
   sec.append(grid)
+  if (ref.currentNote) {
+    sec.append(el('div', 'sub', ref.currentNote))
+  }
 
   if (primaryExp) {
     const guardText = formatGuardSummary(board, primaryExp)
@@ -281,10 +312,10 @@ export function renderDrawer(
   const reversedExps = propExps.toReversed()
   const latestCand = reversedExps.find((e) => e.kind === 'candidate') ?? null
   const latestRetest = reversedExps.find((e) => e.kind === 'independent_retest') ?? null
-  const mlVer = board.mainline?.version || 'V0'
-  const deltaRaw = fmtDeltaPct(latestRetest?.primaryValue ?? latestCand?.primaryValue, board.mainline?.primaryMetric?.value)
+  const ref = resolveComparisonReference(board, prop)
+  const deltaRaw = fmtDeltaPct(latestRetest?.primaryValue ?? latestCand?.primaryValue, ref.val)
   const headerDelta = deltaRaw
-    ? `${latestRetest ? '复测' : '自测'}较 ${mlVer} ${deltaRaw}`
+    ? `${latestRetest ? '复测' : '自测'}较 ${ref.ver} ${deltaRaw}`
     : null
 
   box.append(

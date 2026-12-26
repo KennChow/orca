@@ -20,6 +20,7 @@ export type GuardItem = {
   direction?: string
   min?: number | null
   max?: number | null
+  extra?: Record<string, unknown>
 }
 
 export type SecondaryMetricItem = {
@@ -27,6 +28,7 @@ export type SecondaryMetricItem = {
   name?: string
   unit?: string
   direction?: string
+  extra?: Record<string, unknown>
 }
 
 export type ExperimentCardDraft = {
@@ -38,11 +40,13 @@ export type ExperimentCardDraft = {
   source: {
     repo: string
     commit: string
+    extra?: Record<string, unknown>
   }
   model: {
     weights: string
     dtype: string
     served_name?: string
+    extra?: Record<string, unknown>
   }
   hasModel?: boolean
   devices: number | null
@@ -52,6 +56,7 @@ export type ExperimentCardDraft = {
     concurrency: number | null
     requests: number | null
     warmups: number | null
+    extra?: Record<string, unknown>
   }
   hasWorkload?: boolean
   metric: {
@@ -60,6 +65,7 @@ export type ExperimentCardDraft = {
     unit?: string
     direction: string
     target?: number | null
+    extra?: Record<string, unknown>
   }
   guards: GuardItem[]
   secondary_metrics: SecondaryMetricItem[]
@@ -78,6 +84,7 @@ export type ExperimentCardDraft = {
   budget: {
     wall_hours: number | null
     npu_jobs: number | null
+    extra?: Record<string, unknown>
   }
   notes: string
   extraKeys?: Record<string, unknown>
@@ -104,6 +111,23 @@ const KNOWN_TOP_KEYS = new Set([
 ])
 
 const KNOWN_ACC_KEYS = new Set(['suite', 'min', 'min_correct', 'max_errors', 'mode', 'atol', 'rtol'])
+const KNOWN_SOURCE_KEYS = new Set(['repo', 'commit'])
+const KNOWN_MODEL_KEYS = new Set(['weights', 'dtype', 'served_name'])
+const KNOWN_WL_KEYS = new Set(['input_tokens', 'output_tokens', 'concurrency', 'requests', 'warmups'])
+const KNOWN_METRIC_KEYS = new Set(['primary', 'name', 'unit', 'direction', 'target'])
+const KNOWN_GUARD_KEYS = new Set(['metric', 'name', 'unit', 'direction', 'min', 'max'])
+const KNOWN_SEC_KEYS = new Set(['metric', 'name', 'unit', 'direction'])
+const KNOWN_BUDGET_KEYS = new Set(['wall_hours', 'npu_jobs'])
+
+function pickExtra(rec: Record<string, unknown>, known: Set<string>): Record<string, unknown> | undefined {
+  const extra: Record<string, unknown> = {}
+  for (const [k, v] of Object.entries(rec)) {
+    if (!known.has(k)) {
+      extra[k] = v
+    }
+  }
+  return Object.keys(extra).length > 0 ? extra : undefined
+}
 
 function asRecord(v: unknown): Record<string, unknown> {
   if (!v || typeof v !== 'object' || Array.isArray(v)) {
@@ -155,13 +179,15 @@ export function parseCardYaml(text: string): { card: ExperimentCardDraft | null;
     const guards: GuardItem[] = guardsRaw
       .map((item) => {
         const g = asRecord(item)
+        const extra = pickExtra(g, KNOWN_GUARD_KEYS)
         return {
           metric: asStr(g.metric),
           name: asStr(g.name) || undefined,
           unit: asStr(g.unit) || undefined,
           direction: asStr(g.direction) || undefined,
           min: asNum(g.min),
-          max: asNum(g.max)
+          max: asNum(g.max),
+          ...(extra ? { extra } : {})
         }
       })
       .filter((g) => g.metric || g.name || g.min !== null || g.max !== null)
@@ -170,28 +196,24 @@ export function parseCardYaml(text: string): { card: ExperimentCardDraft | null;
     const secondary_metrics: SecondaryMetricItem[] = secRaw
       .map((item) => {
         const s = asRecord(item)
+        const extra = pickExtra(s, KNOWN_SEC_KEYS)
         return {
           metric: asStr(s.metric),
           name: asStr(s.name) || undefined,
           unit: asStr(s.unit) || undefined,
-          direction: asStr(s.direction) || undefined
+          direction: asStr(s.direction) || undefined,
+          ...(extra ? { extra } : {})
         }
       })
       .filter((s) => s.metric || s.name)
 
-    const accExtra: Record<string, unknown> = {}
-    for (const [k, v] of Object.entries(acc)) {
-      if (!KNOWN_ACC_KEYS.has(k)) {
-        accExtra[k] = v
-      }
-    }
-
-    const extraKeys: Record<string, unknown> = {}
-    for (const [k, v] of Object.entries(raw)) {
-      if (!KNOWN_TOP_KEYS.has(k)) {
-        extraKeys[k] = v
-      }
-    }
+    const srcExtra = pickExtra(src, KNOWN_SOURCE_KEYS)
+    const modelExtra = pickExtra(model, KNOWN_MODEL_KEYS)
+    const wlExtra = pickExtra(wl, KNOWN_WL_KEYS)
+    const metricExtra = pickExtra(metric, KNOWN_METRIC_KEYS)
+    const accExtra = pickExtra(acc, KNOWN_ACC_KEYS)
+    const budgetExtra = pickExtra(budget, KNOWN_BUDGET_KEYS)
+    const extraKeys = pickExtra(raw, KNOWN_TOP_KEYS)
 
     const rawPack = asStr(raw.pack).trim()
     const card: ExperimentCardDraft = {
@@ -202,12 +224,14 @@ export function parseCardYaml(text: string): { card: ExperimentCardDraft | null;
       env: asStr(raw.env),
       source: {
         repo: asStr(src.repo),
-        commit: asStr(src.commit)
+        commit: asStr(src.commit),
+        ...(srcExtra ? { extra: srcExtra } : {})
       },
       model: {
         weights: asStr(model.weights),
         dtype: asStr(model.dtype),
-        served_name: asStr(model.served_name) || undefined
+        served_name: asStr(model.served_name) || undefined,
+        ...(modelExtra ? { extra: modelExtra } : {})
       },
       hasModel,
       devices: asNum(raw.devices),
@@ -216,7 +240,8 @@ export function parseCardYaml(text: string): { card: ExperimentCardDraft | null;
         output_tokens: asNum(wl.output_tokens),
         concurrency: asNum(wl.concurrency),
         requests: asNum(wl.requests),
-        warmups: asNum(wl.warmups)
+        warmups: asNum(wl.warmups),
+        ...(wlExtra ? { extra: wlExtra } : {})
       },
       hasWorkload,
       metric: {
@@ -224,7 +249,8 @@ export function parseCardYaml(text: string): { card: ExperimentCardDraft | null;
         name: asStr(metric.name) || undefined,
         unit: asStr(metric.unit) || undefined,
         direction: asStr(metric.direction) || 'maximize',
-        target: asNum(metric.target)
+        target: asNum(metric.target),
+        ...(metricExtra ? { extra: metricExtra } : {})
       },
       guards,
       secondary_metrics,
@@ -236,16 +262,17 @@ export function parseCardYaml(text: string): { card: ExperimentCardDraft | null;
         mode: asStr(acc.mode) || undefined,
         atol: asNum(acc.atol),
         rtol: asNum(acc.rtol),
-        ...(Object.keys(accExtra).length > 0 ? { extra: accExtra } : {})
+        ...(accExtra ? { extra: accExtra } : {})
       },
       tunable: asStrList(raw.tunable),
       frozen: asStrList(raw.frozen),
       budget: {
         wall_hours: asNum(budget.wall_hours),
-        npu_jobs: asNum(budget.npu_jobs)
+        npu_jobs: asNum(budget.npu_jobs),
+        ...(budgetExtra ? { extra: budgetExtra } : {})
       },
       notes: asStr(raw.notes),
-      extraKeys: Object.keys(extraKeys).length > 0 ? extraKeys : undefined
+      extraKeys
     }
     return { card, parseError: null }
   } catch (err) {
@@ -262,6 +289,48 @@ function shouldEmitModel(card: ExperimentCardDraft): boolean {
   )
 }
 
+function isInlineSafeVal(v: unknown): boolean {
+  if (v === null || v === undefined || typeof v === 'number' || typeof v === 'boolean') {
+    return true
+  }
+  if (typeof v === 'string') {
+    return !v.includes('\n')
+  }
+  if (Array.isArray(v)) {
+    return v.every((item) => typeof item !== 'object' || item === null)
+  }
+  return false
+}
+
+function serializeSectionMap(
+  key: string,
+  entries: [string, unknown][],
+  extra?: Record<string, unknown>
+): string[] {
+  const merged: [string, unknown][] = entries.filter(([, v]) => v !== undefined && v !== null && v !== '')
+  if (extra) {
+    for (const [ek, ev] of Object.entries(extra)) {
+      if (ev !== undefined) {
+        merged.push([ek, ev])
+      }
+    }
+  }
+  if (merged.every(([, v]) => isInlineSafeVal(v))) {
+    return [`${key}: ${formatInlineMap(merged)}`]
+  }
+  return serializeYamlField(key, Object.fromEntries(merged), 0)
+}
+
+function appendEntriesWithExtra(
+  entries: [string, unknown][],
+  extra?: Record<string, unknown>
+): [string, unknown][] {
+  if (!extra) {
+    return entries
+  }
+  return [...entries, ...Object.entries(extra)]
+}
+
 export function serializeCardYaml(card: ExperimentCardDraft): string {
   const lines: string[] = []
   lines.push(`id: ${formatTopScalar(card.id.trim())}`)
@@ -274,87 +343,117 @@ export function serializeCardYaml(card: ExperimentCardDraft): string {
   lines.push(`title: ${formatTopScalar(card.title.trim())}`)
   lines.push(`env: ${formatTopScalar(card.env.trim())}`)
   lines.push(
-    `source: ${formatInlineMap([
-      ['repo', card.source.repo.trim()],
-      ['commit', card.source.commit.trim()]
-    ])}`
+    ...serializeSectionMap(
+      'source',
+      [
+        ['repo', card.source.repo.trim()],
+        ['commit', card.source.commit.trim()]
+      ],
+      card.source.extra
+    )
   )
   if (shouldEmitModel(card)) {
     lines.push(
-      `model: ${formatInlineMap([
-        ['weights', card.model.weights.trim()],
-        ['dtype', card.model.dtype.trim()],
-        ['served_name', card.model.served_name?.trim() || undefined]
-      ])}`
+      ...serializeSectionMap(
+        'model',
+        [
+          ['weights', card.model.weights.trim()],
+          ['dtype', card.model.dtype.trim()],
+          ['served_name', card.model.served_name?.trim() || undefined]
+        ],
+        card.model.extra
+      )
     )
   }
   lines.push(`devices: ${card.devices ?? 1}`)
   if (shouldEmitWorkload(card)) {
     lines.push(
-      `workload: ${formatInlineMap([
-        ['input_tokens', card.workload.input_tokens],
-        ['output_tokens', card.workload.output_tokens],
-        ['concurrency', card.workload.concurrency],
-        ['requests', card.workload.requests],
-        ['warmups', card.workload.warmups]
-      ])}`
+      ...serializeSectionMap(
+        'workload',
+        [
+          ['input_tokens', card.workload.input_tokens],
+          ['output_tokens', card.workload.output_tokens],
+          ['concurrency', card.workload.concurrency],
+          ['requests', card.workload.requests],
+          ['warmups', card.workload.warmups]
+        ],
+        card.workload.extra
+      )
     )
   }
   lines.push(
-    `metric: ${formatInlineMap([
-      ['primary', card.metric.primary.trim()],
-      ['name', card.metric.name?.trim() || undefined],
-      ['unit', card.metric.unit?.trim() || undefined],
-      ['direction', card.metric.direction.trim()],
-      ['target', card.metric.target]
-    ])}`
+    ...serializeSectionMap(
+      'metric',
+      [
+        ['primary', card.metric.primary.trim()],
+        ['name', card.metric.name?.trim() || undefined],
+        ['unit', card.metric.unit?.trim() || undefined],
+        ['direction', card.metric.direction.trim()],
+        ['target', card.metric.target]
+      ],
+      card.metric.extra
+    )
   )
   const guardsFormatted = card.guards.map((g) =>
-    formatInlineMap([
-      ['metric', g.metric.trim()],
-      ['name', g.name?.trim() || undefined],
-      ['unit', g.unit?.trim() || undefined],
-      ['direction', g.direction?.trim() || undefined],
-      ['min', g.min],
-      ['max', g.max]
-    ])
+    formatInlineMap(
+      appendEntriesWithExtra(
+        [
+          ['metric', g.metric.trim()],
+          ['name', g.name?.trim() || undefined],
+          ['unit', g.unit?.trim() || undefined],
+          ['direction', g.direction?.trim() || undefined],
+          ['min', g.min],
+          ['max', g.max]
+        ],
+        g.extra
+      )
+    )
   )
   lines.push(`guards: [${guardsFormatted.join(', ')}]`)
 
   if (card.secondary_metrics.length > 0) {
     const secFormatted = card.secondary_metrics.map((s) =>
-      formatInlineMap([
-        ['metric', s.metric.trim()],
-        ['name', s.name?.trim() || undefined],
-        ['unit', s.unit?.trim() || undefined],
-        ['direction', s.direction?.trim() || undefined]
-      ])
+      formatInlineMap(
+        appendEntriesWithExtra(
+          [
+            ['metric', s.metric.trim()],
+            ['name', s.name?.trim() || undefined],
+            ['unit', s.unit?.trim() || undefined],
+            ['direction', s.direction?.trim() || undefined]
+          ],
+          s.extra
+        )
+      )
     )
     lines.push(`secondary_metrics: [${secFormatted.join(', ')}]`)
   }
 
-  const accEntries: [string, unknown][] = [
-    ['mode', card.accuracy.mode?.trim() || undefined],
-    ['suite', card.accuracy.suite.trim() || undefined],
-    ['min', card.accuracy.min],
-    ['min_correct', card.accuracy.min_correct],
-    ['max_errors', card.accuracy.max_errors],
-    ['atol', card.accuracy.atol],
-    ['rtol', card.accuracy.rtol]
-  ]
-  if (card.accuracy.extra) {
-    for (const [k, v] of Object.entries(card.accuracy.extra)) {
-      accEntries.push([k, v])
-    }
-  }
-  lines.push(`accuracy: ${formatInlineMap(accEntries)}`)
+  lines.push(
+    ...serializeSectionMap(
+      'accuracy',
+      [
+        ['mode', card.accuracy.mode?.trim() || undefined],
+        ['suite', card.accuracy.suite.trim() || undefined],
+        ['min', card.accuracy.min],
+        ['min_correct', card.accuracy.min_correct],
+        ['max_errors', card.accuracy.max_errors],
+        ['atol', card.accuracy.atol],
+        ['rtol', card.accuracy.rtol]
+      ],
+      card.accuracy.extra
+    )
+  )
   lines.push(`tunable: ${formatInlineList(card.tunable)}`)
   lines.push(`frozen: ${formatInlineList(card.frozen)}`)
   lines.push(
-    `budget: ${formatInlineMap([
-      ['wall_hours', card.budget.wall_hours],
-      ['npu_jobs', card.budget.npu_jobs]
-    ])}`
+    ...serializeSectionMap(
+      'budget',
+      [
+        ['wall_hours', card.budget.wall_hours],
+        ['npu_jobs', card.budget.npu_jobs]
+      ],
+      card.budget.extra
+    )
   )
   if (card.extraKeys) {
     for (const [k, v] of Object.entries(card.extraKeys)) {
