@@ -24,6 +24,11 @@ import { closeSessions, startMembers } from './bot-group-member-sessions'
 import { publishMembershipRevocation } from './bot-group-membership-revocation'
 import { removeBotGroupHome } from '../workspaces/bot-home-workspace'
 
+function normalizeSharedInstructions(value: string | null | undefined): string | undefined {
+  const trimmed = value?.trim()
+  return trimmed ? trimmed : undefined
+}
+
 /** The bots behind these ids, refusing duplicates and bots this host cannot run in a room. */
 export function requireGroupBots(groups: BotGroupRuntime, ids: readonly string[]): Bot[] {
   groups.runtime.bots.assertEnabled()
@@ -51,6 +56,7 @@ export async function createBotGroup(
   if (replyMode.kind === 'bot' && !bots.some((bot) => bot.id === replyMode.botId)) {
     throw new BotFailureError('groupReplierGone')
   }
+  const sharedInstructions = normalizeSharedInstructions(input.sharedInstructions)
   const remoteMembers = await remote.resolveNewGroupRemoteMembers(groups, bots, input)
   const id = randomUUID()
   const permissions = newBotGroupSeatPermissions(groups.runtime)
@@ -67,6 +73,7 @@ export async function createBotGroup(
       members,
       ...(remoteMembers.length > 0 ? { remoteMembers } : {}),
       replyMode,
+      ...(sharedInstructions ? { sharedInstructions } : {}),
       createdAt: Date.now()
     }
     groups.store.put(group)
@@ -124,6 +131,10 @@ export async function updateBotGroup(
         // A remote member answers when mentioned or in "all"; the default stays on this computer.
         throw new BotFailureError('groupReplierGone')
       }
+      const nextSharedInstructions =
+        input.sharedInstructions === undefined
+          ? previous.sharedInstructions
+          : normalizeSharedInstructions(input.sharedInstructions)
       const next: BotGroup = {
         ...previous,
         name: input.name ?? previous.name,
@@ -135,7 +146,8 @@ export async function updateBotGroup(
             members: roster(thread.members, joining[index + 1] ?? [])
           }))
         }),
-        replyMode
+        replyMode,
+        sharedInstructions: nextSharedInstructions
       }
       return await retireMembers(groups, next, permissions)
     } catch (error) {

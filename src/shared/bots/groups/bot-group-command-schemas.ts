@@ -3,6 +3,7 @@ import { AGENT_SESSION_MESSAGE_IMAGE_MAX_COUNT } from '../../agent-session/agent
 import { BotNameSchema } from '../core/bot-record-schemas'
 import {
   BotGroupRemoteBotsSchema as RemoteBots,
+  BotGroupSharedInstructionsSchema,
   BotGroupThreadName as ThreadName,
   BotGroupReplyMode
 } from './bot-group-schema'
@@ -19,6 +20,7 @@ export const BotGroupCreate = lazyZodSchema(() =>
     botIds: z.array(z.string().min(1)).min(1).max(32),
     remoteBots: RemoteBots.optional(),
     replyMode: BotGroupReplyMode.optional(),
+    sharedInstructions: BotGroupSharedInstructionsSchema.optional(),
     openTab: z.boolean().optional()
   })
 )
@@ -53,7 +55,9 @@ export const BotGroupUpdate = lazyZodSchema(() =>
     botIds: z.array(z.string().min(1)).min(1).max(32).optional(),
     /** The whole remote roster when present; absent keeps it. */
     remoteBots: RemoteBots.optional(),
-    replyMode: BotGroupReplyMode.optional()
+    replyMode: BotGroupReplyMode.optional(),
+    /** Optional group-level instructions; null or blank clears them, absent keeps them. */
+    sharedInstructions: BotGroupSharedInstructionsSchema.nullable().optional()
   })
 )
 

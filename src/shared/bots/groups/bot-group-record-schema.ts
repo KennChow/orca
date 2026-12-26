@@ -64,6 +64,13 @@ const FormerSessionIds = lazyZodSchema(() => z.array(z.string().min(1)).optional
 
 const BOT_GROUP_THREAD_TITLE_MAX_LENGTH = 80
 
+export const BOT_GROUP_SHARED_INSTRUCTIONS_MAX_LENGTH = 16_000
+
+/** Shared group instructions injected into every member turn; bounded to avoid runaway prompts. */
+export const BotGroupSharedInstructionsSchema = lazyZodSchema(() =>
+  z.string().max(BOT_GROUP_SHARED_INSTRUCTIONS_MAX_LENGTH)
+)
+
 /** A thread title cut to its cap, never through an emoji. */
 export function cutBotGroupThreadTitle(title: string): string {
   return sliceAtCodeUnitLimit(title, BOT_GROUP_THREAD_TITLE_MAX_LENGTH)
@@ -123,6 +130,8 @@ export const BotGroupSchema = lazyZodSchema(() =>
     formerSessionIds: FormerSessionIds,
     threads: z.array(BotGroupThreadSchema).optional(),
     replyMode: BotGroupReplyMode,
+    /** Optional owner-authored rules automatically injected into every member turn in this group. */
+    sharedInstructions: BotGroupSharedInstructionsSchema.optional().catch(undefined),
     /** Listed beside the record, never in it: its place in the sidebar, set by a drag. */
     sidebarOrder: z.number().int().nonnegative().optional(),
     /** Listed beside the record, never in it. Older hosts list neither. */

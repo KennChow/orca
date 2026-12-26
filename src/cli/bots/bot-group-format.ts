@@ -40,6 +40,9 @@ export function formatBotGroupShow(group: BotGroup, botNames: ReadonlyMap<string
     `ID: ${group.id}`,
     `Revision: ${group.revision}`,
     `Reply mode: ${formatReplyMode(group.replyMode, botNames)}`,
+    ...(group.sharedInstructions
+      ? [`Shared instructions: ${group.sharedInstructions.length} chars`]
+      : []),
     `Members (${group.members.length}):`
   ]
   for (const member of group.members) {

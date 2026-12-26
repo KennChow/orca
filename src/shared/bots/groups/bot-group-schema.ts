@@ -13,12 +13,14 @@ import { lazyZodSchema } from '../../schema/lazy-zod-schema'
 import { BotGroupRemoteMemberSchema, StoredBotFailureSchema } from './bot-group-record-schema'
 
 export {
+  BOT_GROUP_SHARED_INSTRUCTIONS_MAX_LENGTH,
   cutBotGroupThreadTitle,
   BotGroupLatestSchema,
   BotGroupPeerScopeSchema,
   BotGroupRemoteBotsSchema,
   BotGroupReplyMode,
   BotGroupSchema,
+  BotGroupSharedInstructionsSchema,
   BotGroupThreadName,
   LegacyBotGroupSchema,
   type BotGroup,
