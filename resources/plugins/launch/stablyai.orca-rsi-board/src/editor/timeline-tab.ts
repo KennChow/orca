@@ -15,7 +15,23 @@ export type TimelineTabOptions = {
   onSelectProposal: (proposalId: string) => void
 }
 
-function renderKpiStrip(board: BoardData, analytics: BoardAnalytics, replaceCount: number): HTMLElement {
+function fmtShortTs(iso?: string | null): string {
+  if (!iso) {
+    return '--'
+  }
+  const ms = Date.parse(iso)
+  if (!Number.isFinite(ms)) {
+    return iso
+  }
+  const d = new Date(ms)
+  const mm = String(d.getMonth() + 1).padStart(2, '0')
+  const dd = String(d.getDate()).padStart(2, '0')
+  const hh = String(d.getHours()).padStart(2, '0')
+  const mi = String(d.getMinutes()).padStart(2, '0')
+  return `${mm}-${dd} ${hh}:${mi}`
+}
+
+function renderKpiStrip(board: BoardData, analytics: BoardAnalytics): HTMLElement {
   const ml = board.mainline ?? {}
   const pm = ml.primaryMetric ?? null
   const proposals = board.proposals ?? []
@@ -26,18 +42,27 @@ function renderKpiStrip(board: BoardData, analytics: BoardAnalytics, replaceCoun
     kpis.append(c)
   }
 
-  addKpi('已运行', analytics.wallElapsedText, `${analytics.topicCount} 个议题 · 快照 rev=${board.revision ?? 0}`)
+  const auditNote = analytics.lastAuditAt ? ` · 最近巡检 ${fmtShortTs(analytics.lastAuditAt)}` : ''
+  addKpi(
+    '实验历时',
+    analytics.wallElapsedText,
+    `最近业务 ${fmtShortTs(analytics.lastBusinessAt)}${auditNote}`
+  )
 
   const deltaText =
     analytics.deltaVsBaselinePct !== null
-      ? `${analytics.deltaVsBaselinePct > 0 ? '+' : ''}${analytics.deltaVsBaselinePct}% 较 V0`
-      : '基线待填'
-  const progressText =
-    analytics.targetProgressPct !== null ? ` · 目标进度 ${analytics.targetProgressPct}%` : ''
+      ? `较 V0 ${analytics.deltaVsBaselinePct > 0 ? '+' : ''}${analytics.deltaVsBaselinePct}%`
+      : '基线待确认'
+  const gapText =
+    analytics.targetGap !== null && pm
+      ? analytics.targetGap > 0
+        ? ` · 距目标差 ${fmtVal(analytics.targetGap, pm.unit)}${analytics.targetProgressPct !== null ? `（已缩小差距 ${analytics.targetProgressPct}%）` : ''}`
+        : ' · 已达目标'
+      : ''
   addKpi(
     '当前主线',
     pm?.name ? `${ml.version ?? '--'} · ${fmtVal(pm.value, pm.unit)}` : `${ml.version ?? '--'} · 主指标待填`,
-    pm?.name ? `${pm.name} | ${deltaText}${progressText}` : '等待初始化主指标'
+    pm?.name ? `${deltaText}${gapText}` : '等待初始化主指标'
   )
 
   const adopted = proposals.filter((p) => p.status === 'adopted').length
@@ -46,19 +71,33 @@ function renderKpiStrip(board: BoardData, analytics: BoardAnalytics, replaceCoun
   const active = proposals.length - adopted - dormant - rejected
   const unlockSuffix =
     analytics.unlockCandidateIds.length > 0 ? ` · ★可重测 ${analytics.unlockCandidateIds.length}` : ''
-  addKpi(`提案 ${proposals.length}`, `${adopted} / ${dormant} / ${rejected} / ${active}`, `采纳 / 挂起 / 拒绝 / 进行中${unlockSuffix}`)
+  addKpi(
+    `提案 ${proposals.length}`,
+    `${adopted} / ${dormant} / ${rejected} / ${active}`,
+    `采纳 / 挂起 / 拒绝 / 进行中${unlockSuffix}`
+  )
 
   const jobLabel = getJobStateLabel(board.activeJob?.state ?? 'idle')
-  addKpi(
-    'NPU 时间',
-    analytics.npuRunMs > 0 ? `${analytics.npuRunText} 运行` : `${analytics.totalExperiments} 次作业`,
-    `排队 ${analytics.npuQueueText} · 有效 ${analytics.validExperiments} · 无效 ${analytics.invalidExperiments} · ${jobLabel}`
-  )
+  const expBreakdown = [
+    `共 ${analytics.totalExperiments} 次`,
+    `通过 ${analytics.validExperiments}`,
+    analytics.failedExperiments > 0 ? `启动失败 ${analytics.failedExperiments}` : null,
+    analytics.invalidExperiments > 0 ? `无效 ${analytics.invalidExperiments}` : null,
+    analytics.pendingExperiments > 0 ? `待验 ${analytics.pendingExperiments}` : null,
+    jobLabel
+  ]
+    .filter(Boolean)
+    .join(' · ')
+  const npuHead =
+    analytics.npuRunMs > 0
+      ? `运行 ${analytics.npuRunText} / 排队 ${analytics.npuQueueText}`
+      : `${analytics.totalExperiments} 次作业`
+  addKpi('NPU 作业与耗时', npuHead, expBreakdown)
 
   const pb = analytics.phaseBreakdown
   const phaseSub = pb.hasData
-    ? `讨论 ${pb.discussPct}% · 实施 ${pb.implementPct}% · NPU ${pb.npuPct}% · 复测 ${pb.reviewPct}%`
-    : `已采纳版本 ${analytics.adoptedVersionCount} · 外部刷新=${replaceCount}`
+    ? `事件间隔估算：讨论 ${pb.discussPct}% · NPU ${pb.npuPct}% · 复测 ${pb.reviewPct}%`
+    : `已采纳版本 ${analytics.adoptedVersionCount} · ${analytics.topicCount} 个议题`
   addKpi('平均每版本', analytics.avgVersionText, phaseSub)
   return kpis
 }
@@ -71,14 +110,21 @@ function renderKnowledgeTable(board: BoardData): HTMLElement | null {
   }
   const kbCard = el('div', 'card')
   kbCard.style.marginBottom = '14px'
-  kbCard.append(el('div', 'k', '生效知识源与引用采纳率（按账本统计）'))
+  kbCard.append(el('div', 'k', '生效知识源与引用采纳率（按当前轨道统计）'))
   const statsById = new Map(kbStats.map((s) => [s.sourceId, s]))
   const allIds = [...new Set([...kbSources.map((s) => s.id), ...kbStats.map((s) => s.sourceId)])]
   const kbTable = el('table')
   const kbHead = el('thead')
   const kbHr = el('tr')
-  for (const h of ['知识源', '类型 / 版本', '角色范围', '引用次数', '采纳次数', '采纳率']) {
-    kbHr.append(el('th', undefined, h))
+  for (const [h, cls] of [
+    ['知识源', ''],
+    ['类型 / 版本', ''],
+    ['角色范围', ''],
+    ['引用次数', 'num'],
+    ['采纳次数', 'num'],
+    ['采纳率', 'num']
+  ] as const) {
+    kbHr.append(el('th', cls || undefined, h))
   }
   kbHead.append(kbHr)
   kbTable.append(kbHead)
@@ -93,9 +139,9 @@ function renderKnowledgeTable(board: BoardData): HTMLElement | null {
       el('td', 'mono', sid),
       el('td', 'mono muted', src ? `${src.type}${versionSuffix}` : '--'),
       el('td', 'mono muted', src?.roles?.join(', ') || '--'),
-      el('td', 'mono', String(st?.citations ?? 0)),
-      el('td', 'mono', String(st?.adoptedCitations ?? 0)),
-      el('td', 'mono', st && st.citations > 0 ? `${st.adoptionRate}%` : '--')
+      el('td', 'mono num', String(st?.citations ?? 0)),
+      el('td', 'mono num', String(st?.adoptedCitations ?? 0)),
+      el('td', 'mono num', st && st.citations > 0 ? `${st.adoptionRate}%` : '--')
     )
     kbBody.append(tr)
   }
@@ -104,21 +150,59 @@ function renderKnowledgeTable(board: BoardData): HTMLElement | null {
   return kbCard
 }
 
+function isPlainObj(v: unknown): v is Record<string, unknown> {
+  return typeof v === 'object' && v !== null && !Array.isArray(v)
+}
+
 function renderPackViews(board: BoardData): HTMLElement[] {
   const packViews = Array.isArray(board.packViews) ? board.packViews : []
   return packViews.map((pv) => {
     const pvCard = el('div', 'card')
     pvCard.style.marginBottom = '14px'
-    pvCard.append(el('div', 'k', `场景扩展视图 · ${pv.title || pv.id}（${pv.type}）`))
-    const verifiedWithDetails = (board.experiments ?? []).filter((e) => e.validatorDetails)
+    pvCard.append(el('div', 'k', `场景扩展明细 · ${pv.title || pv.id}`))
+    const verifiedWithDetails = (board.experiments ?? []).filter((e) => isPlainObj(e.validatorDetails))
     if (verifiedWithDetails.length === 0) {
-      pvCard.append(el('div', 'muted', '已就绪：完成包含明细数据的外部校验后自动渲染此视图。'))
+      pvCard.append(el('div', 'muted', '已就绪：完成包含明细数据的外部校验后自动展示。'))
+      return pvCard
+    }
+    const latestExp = verifiedWithDetails.at(-1)!
+    const details = latestExp.validatorDetails!
+    const rowsKey = pv.rowsKey && Array.isArray(details[pv.rowsKey]) ? pv.rowsKey : null
+    const arrayKey = rowsKey || Object.keys(details).find((k) => Array.isArray(details[k]))
+    const rawRows = arrayKey ? details[arrayKey] : null
+    if (Array.isArray(rawRows) && rawRows.length > 0 && rawRows.every((r) => isPlainObj(r))) {
+      const cols = [...new Set(rawRows.flatMap((r) => Object.keys(r)))]
+      const sub = el('div', 'sub', `最新校验 ${latestExp.id}（共 ${rawRows.length} 项${pv.unit ? ` · 单位 ${pv.unit}` : ''}）`)
+      sub.style.marginBottom = '6px'
+      pvCard.append(sub)
+      const table = el('table')
+      const thead = el('thead')
+      const hr = el('tr')
+      for (const c of cols) {
+        hr.append(el('th', undefined, c))
+      }
+      thead.append(hr)
+      table.append(thead)
+      const tbody = el('tbody')
+      for (const row of rawRows) {
+        const tr = el('tr')
+        tr.style.cursor = 'default'
+        for (const c of cols) {
+          const val = row[c]
+          const isNum = typeof val === 'number'
+          const text = isNum ? `${Number(val.toFixed(3))}${pv.unit && c !== 'shape' ? ` ${pv.unit}` : ''}` : String(val ?? '--')
+          tr.append(el('td', isNum ? 'mono num' : 'mono', text))
+        }
+        tbody.append(tr)
+      }
+      table.append(tbody)
+      pvCard.append(table)
     } else {
       pvCard.append(
         el(
           'div',
           'sub',
-          `已采集 ${verifiedWithDetails.length} 条实验扩展明细（类型：${pv.type}，单位：${pv.unit || '-'}）`
+          `已采集 ${verifiedWithDetails.length} 条实验扩展明细（最新 ${latestExp.id}：${JSON.stringify(details).slice(0, 180)}）`
         )
       )
     }
@@ -158,11 +242,17 @@ function renderEventTable(board: BoardData): HTMLElement {
 export function renderTimelineTab(board: BoardData, options: TimelineTabOptions): HTMLElement {
   const body = el('div', 'content')
   const analytics = computeBoardAnalytics(board)
-  body.append(renderKpiStrip(board, analytics, options.replaceCount))
+  body.append(renderKpiStrip(board, analytics))
 
+  const experimentJobIds = new Set<string>(
+    (board.experiments ?? [])
+      .flatMap((e) => [e.jobId, e.evidenceJobId])
+      .filter((id): id is string => typeof id === 'string' && id.trim().length > 0)
+  )
   const queueCard = renderNpuQueueCard({
     snapshot: options.npuQueue,
     loading: options.npuQueueLoading,
+    experimentJobIds,
     onRefresh: options.onRefreshNpuQueue
   })
   if (queueCard) {
@@ -176,7 +266,7 @@ export function renderTimelineTab(board: BoardData, options: TimelineTabOptions)
   const tlCard = el('div', 'card')
   tlCard.style.marginBottom = '14px'
   tlCard.append(
-    el('div', 'k', '多泳道时间线（纯本地 SVG，纵虚线为主线合入点）'),
+    el('div', 'k', '实验时间线 · 纵虚线为版本合入'),
     buildTimelineSvg(board)
   )
   const insightEl = el('div', `insight ${analytics.insight.level}`)
@@ -188,7 +278,7 @@ export function renderTimelineTab(board: BoardData, options: TimelineTabOptions)
   leftCol.append(tlCard)
 
   const chartCard = el('div', 'card')
-  chartCard.append(el('div', 'k', '主指标演进曲线（实心点为主线版本，空心点为候选或复测实验）'))
+  chartCard.append(el('div', 'k', '主指标演进曲线 · 实心为主线合入，空心为自测/复测，红叉为失败'))
   const chartSvg = buildMetricChartSvg(board)
   chartCard.append(
     chartSvg ?? el('div', 'muted', '尚无已验证的主线实测记录，完成基线或候选校验后自动绘制。')
@@ -197,7 +287,7 @@ export function renderTimelineTab(board: BoardData, options: TimelineTabOptions)
 
   const treeCard = el('div', 'card')
   treeCard.append(
-    el('div', 'k', '主线配置演化树（每条横带挂载该版本上派生的提案，点击可查看详情）'),
+    el('div', 'k', '主线配置演化树（含后续版本重测记录，点击查看详情）'),
     buildEvolutionTreeSvg(board, {
       width: 410,
       selectedProposalId: options.selectedProposalId,

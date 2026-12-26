@@ -2,17 +2,22 @@ import { getRootCauseLabel, getStatusLabel, STATUS_FILTER_KEYS } from '../labels
 import type {
   BoardData,
   BoardGroupRef,
-  BoardNpuQueueQuery,
   BoardNpuQueueSnapshot,
   BoardProposal
 } from '../protocol'
 import { buildEvolutionTreeSvg } from './charts'
 import { renderDrawer } from './drawer'
-import { buildBoardMarkdownReport } from './metrics'
+import { buildBoardMarkdownReport, computeBoardAnalytics } from './metrics'
 import { renderProposalKanban, renderProposalTable } from './proposals-view'
 import { BOARD_EDITOR_CSS, el, fmtMetricHeader } from './styles'
 import { startBoardEditorSession, type ParsedBoardDoc } from './sync'
 import { renderTimelineTab } from './timeline-tab'
+import {
+  buildQueueQuery,
+  downloadLocalFile,
+  fmtShortClock,
+  resolveBoardForTrack as filterBoardForTrack
+} from './track-filter'
 
 const style = document.createElement('style')
 style.textContent = BOARD_EDITOR_CSS
@@ -35,6 +40,7 @@ type UiState = {
   npuQueue: BoardNpuQueueSnapshot | null
   npuQueueLoading: boolean
   npuQueueQueryKey: string | null
+  expectedSshTarget: string | null
   jumpNotice: string | null
 }
 
@@ -52,20 +58,11 @@ const ui: UiState = {
   npuQueue: null,
   npuQueueLoading: false,
   npuQueueQueryKey: null,
+  expectedSshTarget: null,
   jumpNotice: null
 }
 
 let currentParsed: ParsedBoardDoc | null = null
-
-function buildQueueQuery(board: BoardData): BoardNpuQueueQuery {
-  return {
-    sshTarget: board.scenario?.envServer?.sshTarget ?? null,
-    sshUser: board.scenario?.envServer?.sshUser ?? null,
-    queueTool: board.scenario?.envServer?.queueTool ?? null,
-    envName: board.scenario?.experimentCard?.env ?? null,
-    cardPath: board.scenario?.experimentCard?.path ?? null
-  }
-}
 
 async function requestNpuQueue(board: BoardData, force = false): Promise<void> {
   if (typeof orca === 'undefined' || !orca.plugin?.request) {
@@ -87,9 +84,31 @@ async function requestNpuQueue(board: BoardData, force = false): Promise<void> {
       ...query,
       force
     })
-    ui.npuQueue = snap
-  } catch {
-    // Worker unavailable (e.g. unit test / standalone preview)
+    // Discard stale responses if user switched to another board while in flight
+    if (ui.npuQueueQueryKey === key) {
+      ui.npuQueue = snap
+      ui.expectedSshTarget = snap.sshTarget || query.sshTarget || null
+    }
+  } catch (err) {
+    if (ui.npuQueueQueryKey === key) {
+      ui.npuQueue = {
+        ok: false,
+        configured: true,
+        sshTarget: query.sshTarget ?? null,
+        sshUser: query.sshUser ?? null,
+        queueTool: query.queueTool ?? 'qrun-next',
+        fetchedAt: new Date().toISOString(),
+        activeCount: 0,
+        queuedCount: 0,
+        blockedCount: 0,
+        totalCount: 0,
+        cards: [],
+        activeJobs: [],
+        recentJobs: [],
+        error: err instanceof Error ? err.message : '无法调用插件 Worker 获取服务器队列',
+        recoveryCommand: query.sshTarget ? `ssh -MNf ${query.sshTarget}` : null
+      }
+    }
   } finally {
     ui.npuQueueLoading = false
     if (currentParsed && ui.tab === 'timeline') {
@@ -104,34 +123,31 @@ async function openGroupMessage(ref: BoardGroupRef): Promise<void> {
   }
   try {
     const res = await orca.plugin.request('board.openGroupMessage', ref)
-    if (!res.ok) {
-      ui.jumpNotice = res.error || '当前宿主不支持一键跳回群消息'
-      if (currentParsed) {render(currentParsed)}
-    }
+    ui.jumpNotice = res.ok ? null : res.error || '当前 Orca 宿主未开放群消息跳转接口'
   } catch (err) {
     ui.jumpNotice = err instanceof Error ? err.message : String(err)
-    if (currentParsed) {render(currentParsed)}
+  }
+  if (currentParsed) {
+    render(currentParsed)
   }
 }
 
 function resolveBoardForTrack(board: BoardData): BoardData {
-  const trackKeys = board.tracks ? Object.keys(board.tracks) : []
-  if (trackKeys.length <= 1) {
-    return board
-  }
-  const activeTrack = trackKeys.includes(ui.trackFilter) ? ui.trackFilter : trackKeys[0]
-  ui.trackFilter = activeTrack
-  const trackState = board.tracks?.[activeTrack]
-  if (!trackState) {
-    return board
-  }
-  return {
-    ...board,
-    mainline: trackState,
-    proposals: (board.proposals ?? []).filter((p) => (p.track || 'main') === activeTrack),
-    experiments: (board.experiments ?? []).filter((e) => (e.track || 'main') === activeTrack),
-    topics: (board.topics ?? []).filter((t) => (t.track || 'main') === activeTrack)
-  }
+  const res = filterBoardForTrack(board, ui.trackFilter)
+  ui.trackFilter = res.activeTrack
+  return res.board
+}
+
+function makeFilterPill(label: string, active: boolean, onClick: () => void, extra = ''): HTMLButtonElement {
+  const b = el('button', `pill-btn${active ? ' active' : ''}${extra ? ` ${extra}` : ''}`, label)
+  b.type = 'button'
+  b.addEventListener('click', () => {
+    onClick()
+    if (currentParsed) {
+      render(currentParsed)
+    }
+  })
+  return b
 }
 
 function filterProposals(board: BoardData): BoardProposal[] {
@@ -146,34 +162,15 @@ function filterProposals(board: BoardData): BoardProposal[] {
     list = list.filter((p) => p.rootCause === ui.rootCauseFilter)
   }
   if (ui.unlockOnly) {
-    list = list.filter((p) => p.status === 'dormant' && p.unlockCandidate === true)
+    list = list.filter((p) => p.status === 'dormant' && Boolean(p.unlockCandidate))
   }
   return list
 }
 
-function makeFilterPill(
-  text: string,
-  active: boolean,
-  onClick: () => void,
-  extraCls = ''
-): HTMLButtonElement {
-  const btn = el(
-    'button',
-    `pill-btn${active ? ' active' : ''}${extraCls ? ` ${extraCls}` : ''}`,
-    text
-  )
-  btn.type = 'button'
-  btn.addEventListener('click', () => {
-    onClick()
-    if (currentParsed) {render(currentParsed)}
-  })
-  return btn
-}
-
 function renderFilterBar(board: BoardData): HTMLElement {
   const bar = el('div', 'filterbar')
+  bar.append(el('span', 'filter-label', '视图'))
   bar.append(
-    el('span', 'filter-label', '视图'),
     makeFilterPill('提案表', ui.layout === 'table', () => {
       ui.layout = 'table'
     }),
@@ -184,46 +181,46 @@ function renderFilterBar(board: BoardData): HTMLElement {
 
   const topics = Array.isArray(board.topics) ? board.topics : []
   if (topics.length > 0) {
+    bar.append(el('span', 'filter-label', '议题'))
     bar.append(
-      el('span', 'filter-label', '议题'),
       makeFilterPill('全部', ui.topicFilter === 'all', () => {
         ui.topicFilter = 'all'
       })
     )
     for (const t of topics) {
       bar.append(
-        makeFilterPill(`${t.id}`, ui.topicFilter === t.id, () => {
+        makeFilterPill(t.id, ui.topicFilter === t.id, () => {
           ui.topicFilter = t.id
         })
       )
     }
   }
 
+  bar.append(el('span', 'filter-label', '状态'))
   bar.append(
-    el('span', 'filter-label', '状态'),
     makeFilterPill('全部', ui.statusFilter === 'all', () => {
       ui.statusFilter = 'all'
     })
   )
-  for (const key of STATUS_FILTER_KEYS) {
-    if (key === 'rework' && !(board.proposals ?? []).some((p) => p.status === 'rework')) {
-      continue
-    }
+  const knownStatuses = new Set<string>(STATUS_FILTER_KEYS)
+  const customStatuses = (board.proposals ?? [])
+    .map((p) => p.status)
+    .filter((s) => s && !knownStatuses.has(s))
+  const statusKeys = [...STATUS_FILTER_KEYS, ...new Set(customStatuses)]
+  for (const st of statusKeys) {
     bar.append(
-      makeFilterPill(getStatusLabel(key, board), ui.statusFilter === key, () => {
-        ui.statusFilter = key
+      makeFilterPill(getStatusLabel(st, board), ui.statusFilter === st, () => {
+        ui.statusFilter = st
       })
     )
   }
 
   const rootCauses = [
-    ...new Set(
-      (board.proposals ?? []).map((p) => p.rootCause).filter((x): x is string => Boolean(x))
-    )
+    ...new Set((board.proposals ?? []).map((p) => p.rootCause).filter((rc): rc is string => Boolean(rc)))
   ]
   if (rootCauses.length > 0) {
+    bar.append(el('span', 'filter-label', '根因'))
     bar.append(
-      el('span', 'filter-label', '根因'),
       makeFilterPill('全部', ui.rootCauseFilter === 'all', () => {
         ui.rootCauseFilter = 'all'
       })
@@ -237,10 +234,16 @@ function renderFilterBar(board: BoardData): HTMLElement {
     }
   }
 
+  const unlockCount = (board.proposals ?? []).filter((p) => p.status === 'dormant' && p.unlockCandidate).length
   bar.append(
-    makeFilterPill('只看可重测', ui.unlockOnly, () => {
-      ui.unlockOnly = !ui.unlockOnly
-    })
+    makeFilterPill(
+      unlockCount > 0 ? `★ 可重测 ${unlockCount}` : '只看可重测',
+      ui.unlockOnly,
+      () => {
+        ui.unlockOnly = !ui.unlockOnly
+      },
+      unlockCount > 0 ? 'warn' : ''
+    )
   )
 
   const unrecorded = (board.unrecordedNotes ?? []).filter((n) => !n.resolved)
@@ -328,7 +331,9 @@ function renderTreeTab(board: BoardData): HTMLElement {
       selectedProposalId: ui.selectedProposalId,
       onSelectProposal: (pid) => {
         ui.selectedProposalId = pid
-        if (currentParsed) {render(currentParsed)}
+        if (currentParsed) {
+          render(currentParsed)
+        }
       }
     })
   )
@@ -340,23 +345,14 @@ function renderTreeTab(board: BoardData): HTMLElement {
   return body
 }
 
-function downloadLocalFile(filename: string, content: string, mime: string): void {
-  const blob = new Blob([content], { type: mime })
-  const url = URL.createObjectURL(blob)
-  const a = document.createElement('a')
-  a.href = url
-  a.download = filename
-  document.body.append(a)
-  a.click()
-  a.remove()
-  setTimeout(() => URL.revokeObjectURL(url), 1000)
-}
-
 function renderTopbar(rawBoard: BoardData, board: BoardData, parsed: ParsedBoardDoc): HTMLElement {
   const topbar = el('div', 'topbar')
   const brand = el('div', 'brand')
+  const cardId = board.scenario?.experimentCard?.id
+  const analytics = computeBoardAnalytics(board)
   brand.append(
     el('h1', undefined, board.project || '调优实验看板'),
+    ...(cardId ? [el('span', 'ref', cardId)] : []),
     el('span', 'sub', fmtMetricHeader(board.mainline?.version || 'V0', board.mainline?.primaryMetric))
   )
 
@@ -387,37 +383,51 @@ function renderTopbar(rawBoard: BoardData, board: BoardData, parsed: ParsedBoard
     btn.type = 'button'
     btn.addEventListener('click', () => {
       ui.tab = key
+      render(parsed)
       if (key === 'timeline') {
         void requestNpuQueue(board, false)
       }
-      render(parsed)
     })
     tabs.append(btn)
   }
 
   const rightBar = el('div', 'topbar-right')
-  const exportMdBtn = el('button', 'pill-btn', '导出摘要')
+  rightBar.append(el('span', 'sub', `更新于 ${fmtShortClock(analytics.lastBusinessAt || board.updatedAt)}`))
+
+  const diag = document.createElement('details')
+  diag.className = 'diag-details'
+  const diagSum = document.createElement('summary')
+  diagSum.textContent = '导出 / 诊断'
+  const diagPop = el('div', 'diag-pop')
+  const btnRow = el('div')
+  btnRow.style.cssText = 'display:flex;gap:6px;margin-bottom:6px;flex-wrap:wrap'
+  const exportMdBtn = el('button', 'pill-btn', '导出摘要 (.md)')
   exportMdBtn.type = 'button'
-  exportMdBtn.title = '导出中文 Markdown 实验摘要到本地文件'
   exportMdBtn.addEventListener('click', () => {
-    downloadLocalFile(`board-summary-rev${board.revision ?? 0}.md`, buildBoardMarkdownReport(board), 'text/markdown;charset=utf-8')
+    downloadLocalFile(`board-summary-${ui.trackFilter}-rev${board.revision ?? 0}.md`, buildBoardMarkdownReport(board), 'text/markdown;charset=utf-8')
   })
   const exportJsonBtn = el('button', 'pill-btn', '导出 JSON')
   exportJsonBtn.type = 'button'
-  exportJsonBtn.title = '导出当前快照 JSON 文件'
   exportJsonBtn.addEventListener('click', () => {
     downloadLocalFile(`board-snapshot-rev${board.revision ?? 0}.json`, parsed.raw, 'application/json;charset=utf-8')
   })
-  rightBar.append(
-    exportMdBtn,
-    exportJsonBtn,
-    el('span', 'sub', `rev=${board.revision ?? 0} · 外部刷新=${ui.replaceCount}`)
+  btnRow.append(exportMdBtn, exportJsonBtn)
+  diagPop.append(
+    btnRow,
+    el('div', 'sub', `账本修订：rev=${board.revision ?? 0} · 外部刷新=${ui.replaceCount}`),
+    el('div', 'sub', `当前轨道：${ui.trackFilter}`),
+    ...(analytics.lastAuditAt ? [el('div', 'sub', `最近巡检：${fmtShortClock(analytics.lastAuditAt)}`)] : [])
   )
+  diag.append(diagSum, diagPop)
+  rightBar.append(diag)
+
   topbar.append(brand, tabs, rightBar)
   return topbar
 }
 
 function render(parsed: ParsedBoardDoc): void {
+  const prevScrollX = typeof window !== 'undefined' ? window.scrollX : 0
+  const prevScrollY = typeof window !== 'undefined' ? window.scrollY : 0
   currentParsed = parsed
   root.replaceChildren()
   if (parsed.parseError || !parsed.data) {
@@ -432,7 +442,6 @@ function render(parsed: ParsedBoardDoc): void {
   if (ui.tab === 'proposals') {
     root.append(renderProposalsTab(board))
   } else if (ui.tab === 'timeline') {
-    void requestNpuQueue(board, false)
     root.append(
       renderTimelineTab(board, {
         replaceCount: ui.replaceCount,
@@ -450,12 +459,28 @@ function render(parsed: ParsedBoardDoc): void {
   } else {
     root.append(renderTreeTab(board))
   }
+
+  if (typeof window !== 'undefined') {
+    window.scrollTo(prevScrollX, prevScrollY)
+  }
 }
 
 async function boot(): Promise<void> {
   const session = await startBoardEditorSession()
+  if (typeof window !== 'undefined') {
+    window.addEventListener('keydown', (ev) => {
+      if (ev.key === 'Escape' && ui.selectedProposalId) {
+        const row = root.querySelector<HTMLElement>(`[data-proposal-id="${ui.selectedProposalId}"]`)
+        row?.focus()
+      }
+    })
+  }
   if (typeof orca !== 'undefined' && orca.plugin?.on) {
     orca.plugin.on('npu.queue.updated', (snap) => {
+      // Ignore broadcasts from other boards' SSH servers
+      if (ui.expectedSshTarget && snap.sshTarget && snap.sshTarget !== ui.expectedSshTarget) {
+        return
+      }
       ui.npuQueue = snap
       if (currentParsed && ui.tab === 'timeline') {
         render(currentParsed)
@@ -466,6 +491,9 @@ async function boot(): Promise<void> {
   session.onReplace((nextValue) => {
     ui.replaceCount += 1
     render(nextValue)
+    if (ui.tab === 'timeline' && nextValue.data) {
+      void requestNpuQueue(resolveBoardForTrack(nextValue.data), false)
+    }
   })
 }
 

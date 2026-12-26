@@ -1,7 +1,17 @@
-// Experiment Card YAML codec, validator, and chat confirmation snippet renderer.
-import { isPlainRecord, parseSimpleYaml } from './simple-yaml'
+// Browser-safe Experiment Card codec, lossless serializer, and multi-pack validator.
+// Mirrors core/skills/experiment-intake/scripts/card.mjs with zero Node.js dependencies
+// and zero hardcoded single-task fields.
+import {
+  formatInlineList,
+  formatInlineMap,
+  formatTopScalar,
+  parseSimpleYaml,
+  serializeYamlField
+} from './simple-yaml'
+import { shouldEmitWorkload } from './card-validate'
 
 export { parseSimpleYaml } from './simple-yaml'
+export { isToleranceAccuracy, renderCardIntakeSnippet, validateCardDraft } from './card-validate'
 
 export type GuardItem = {
   metric: string
@@ -21,11 +31,20 @@ export type SecondaryMetricItem = {
 
 export type ExperimentCardDraft = {
   id: string
+  pack?: string
   card_version: number
   title: string
   env: string
-  source: { repo: string; commit: string }
-  model: { weights: string; dtype: string; served_name?: string }
+  source: {
+    repo: string
+    commit: string
+  }
+  model: {
+    weights: string
+    dtype: string
+    served_name?: string
+  }
+  hasModel?: boolean
   devices: number | null
   workload: {
     input_tokens: number | null
@@ -34,6 +53,7 @@ export type ExperimentCardDraft = {
     requests: number | null
     warmups: number | null
   }
+  hasWorkload?: boolean
   metric: {
     primary: string
     name?: string
@@ -48,16 +68,24 @@ export type ExperimentCardDraft = {
     min?: number | null
     min_correct?: number | null
     max_errors?: number | null
+    mode?: string
+    atol?: number | null
+    rtol?: number | null
+    extra?: Record<string, unknown>
   }
   tunable: string[]
   frozen: string[]
-  budget: { wall_hours: number | null; npu_jobs: number | null }
+  budget: {
+    wall_hours: number | null
+    npu_jobs: number | null
+  }
   notes: string
   extraKeys?: Record<string, unknown>
 }
 
 const KNOWN_TOP_KEYS = new Set([
   'id',
+  'pack',
   'card_version',
   'title',
   'env',
@@ -75,12 +103,20 @@ const KNOWN_TOP_KEYS = new Set([
   'notes'
 ])
 
+const KNOWN_ACC_KEYS = new Set(['suite', 'min', 'min_correct', 'max_errors', 'mode', 'atol', 'rtol'])
+
 function asRecord(v: unknown): Record<string, unknown> {
-  return isPlainRecord(v) ? v : {}
+  if (!v || typeof v !== 'object' || Array.isArray(v)) {
+    return {}
+  }
+  return Object.fromEntries(Object.entries(v))
 }
 
 function asStr(v: unknown): string {
-  return v === null || v === undefined ? '' : String(v)
+  if (v === null || v === undefined) {
+    return ''
+  }
+  return String(v)
 }
 
 function asNum(v: unknown): number | null {
@@ -97,20 +133,26 @@ function asNum(v: unknown): number | null {
 }
 
 function asStrList(v: unknown): string[] {
-  return Array.isArray(v) ? v.map((x) => String(x ?? '').trim()).filter(Boolean) : []
+  if (!Array.isArray(v)) {
+    return []
+  }
+  return v.map((x) => String(x ?? '').trim()).filter(Boolean)
 }
 
 export function parseCardYaml(text: string): { card: ExperimentCardDraft | null; parseError: string | null } {
   try {
     const raw = parseSimpleYaml(text)
     const src = asRecord(raw.source)
+    const hasModel = raw.model !== undefined && raw.model !== null
     const model = asRecord(raw.model)
+    const hasWorkload = raw.workload !== undefined && raw.workload !== null
     const wl = asRecord(raw.workload)
     const metric = asRecord(raw.metric)
     const acc = asRecord(raw.accuracy)
     const budget = asRecord(raw.budget)
 
-    const guards: GuardItem[] = (Array.isArray(raw.guards) ? raw.guards : [])
+    const guardsRaw = Array.isArray(raw.guards) ? raw.guards : []
+    const guards: GuardItem[] = guardsRaw
       .map((item) => {
         const g = asRecord(item)
         return {
@@ -124,7 +166,8 @@ export function parseCardYaml(text: string): { card: ExperimentCardDraft | null;
       })
       .filter((g) => g.metric || g.name || g.min !== null || g.max !== null)
 
-    const secondary_metrics: SecondaryMetricItem[] = (Array.isArray(raw.secondary_metrics) ? raw.secondary_metrics : [])
+    const secRaw = Array.isArray(raw.secondary_metrics) ? raw.secondary_metrics : []
+    const secondary_metrics: SecondaryMetricItem[] = secRaw
       .map((item) => {
         const s = asRecord(item)
         return {
@@ -136,6 +179,13 @@ export function parseCardYaml(text: string): { card: ExperimentCardDraft | null;
       })
       .filter((s) => s.metric || s.name)
 
+    const accExtra: Record<string, unknown> = {}
+    for (const [k, v] of Object.entries(acc)) {
+      if (!KNOWN_ACC_KEYS.has(k)) {
+        accExtra[k] = v
+      }
+    }
+
     const extraKeys: Record<string, unknown> = {}
     for (const [k, v] of Object.entries(raw)) {
       if (!KNOWN_TOP_KEYS.has(k)) {
@@ -143,13 +193,23 @@ export function parseCardYaml(text: string): { card: ExperimentCardDraft | null;
       }
     }
 
+    const rawPack = asStr(raw.pack).trim()
     const card: ExperimentCardDraft = {
       id: asStr(raw.id),
+      ...(rawPack ? { pack: rawPack } : {}),
       card_version: asNum(raw.card_version) ?? 1,
       title: asStr(raw.title),
       env: asStr(raw.env),
-      source: { repo: asStr(src.repo), commit: asStr(src.commit) },
-      model: { weights: asStr(model.weights), dtype: asStr(model.dtype), served_name: asStr(model.served_name) || undefined },
+      source: {
+        repo: asStr(src.repo),
+        commit: asStr(src.commit)
+      },
+      model: {
+        weights: asStr(model.weights),
+        dtype: asStr(model.dtype),
+        served_name: asStr(model.served_name) || undefined
+      },
+      hasModel,
       devices: asNum(raw.devices),
       workload: {
         input_tokens: asNum(wl.input_tokens),
@@ -158,6 +218,7 @@ export function parseCardYaml(text: string): { card: ExperimentCardDraft | null;
         requests: asNum(wl.requests),
         warmups: asNum(wl.warmups)
       },
+      hasWorkload,
       metric: {
         primary: asStr(metric.primary),
         name: asStr(metric.name) || undefined,
@@ -171,11 +232,18 @@ export function parseCardYaml(text: string): { card: ExperimentCardDraft | null;
         suite: asStr(acc.suite),
         min: asNum(acc.min),
         min_correct: asNum(acc.min_correct),
-        max_errors: asNum(acc.max_errors)
+        max_errors: asNum(acc.max_errors),
+        mode: asStr(acc.mode) || undefined,
+        atol: asNum(acc.atol),
+        rtol: asNum(acc.rtol),
+        ...(Object.keys(accExtra).length > 0 ? { extra: accExtra } : {})
       },
       tunable: asStrList(raw.tunable),
       frozen: asStrList(raw.frozen),
-      budget: { wall_hours: asNum(budget.wall_hours), npu_jobs: asNum(budget.npu_jobs) },
+      budget: {
+        wall_hours: asNum(budget.wall_hours),
+        npu_jobs: asNum(budget.npu_jobs)
+      },
       notes: asStr(raw.notes),
       extraKeys: Object.keys(extraKeys).length > 0 ? extraKeys : undefined
     }
@@ -185,66 +253,54 @@ export function parseCardYaml(text: string): { card: ExperimentCardDraft | null;
   }
 }
 
-function formatFlowScalar(val: unknown): string {
-  if (val === null || val === undefined) {
-    return 'null'
-  }
-  if (typeof val === 'number' || typeof val === 'boolean') {
-    return String(val)
-  }
-  const s = String(val)
-  if (s === '') {
-    return '""'
-  }
-  if (
-    /[,[\]{}#:"'\n\r]/.test(s) ||
-    /^\s|\s$/.test(s) ||
-    ['true', 'false', 'null', '~'].includes(s) ||
-    /^-?(?:0|[1-9]\d*)(?:\.\d+)?$/.test(s)
-  ) {
-    return JSON.stringify(s)
-  }
-  return s
-}
-
-function formatTopScalar(val: string): string {
-  if (!val) {
-    return '""'
-  }
-  if (val.includes('\n')) {
-    return `|\n${val.split('\n').map((l) => `  ${l}`).join('\n')}`
-  }
-  if (/^[\s[{'"#]|:\s|\s#|\s$/.test(val) || ['true', 'false', 'null', '~'].includes(val)) {
-    return JSON.stringify(val)
-  }
-  return val
-}
-
-function formatInlineMap(entries: [string, unknown][]): string {
-  const filtered = entries.filter(([, v]) => v !== undefined && v !== null && v !== '')
-  return `{${filtered.map(([k, v]) => `${k}: ${formatFlowScalar(v)}`).join(', ')}}`
-}
-
-function formatInlineList(items: string[]): string {
-  return `[${items.map((x) => formatFlowScalar(x)).join(', ')}]`
+function shouldEmitModel(card: ExperimentCardDraft): boolean {
+  return Boolean(
+    card.hasModel ||
+      card.model.weights.trim() ||
+      card.model.dtype.trim() ||
+      card.model.served_name?.trim()
+  )
 }
 
 export function serializeCardYaml(card: ExperimentCardDraft): string {
-  const lines: string[] = [
-    `id: ${formatTopScalar(card.id.trim())}`,
-    `card_version: ${Number.isInteger(card.card_version) && card.card_version >= 1 ? card.card_version : 1}`,
-    `title: ${formatTopScalar(card.title.trim())}`,
-    `env: ${formatTopScalar(card.env.trim())}`,
-    `source: ${formatInlineMap([['repo', card.source.repo.trim()], ['commit', card.source.commit.trim()]])}`,
-    `model: ${formatInlineMap([['weights', card.model.weights.trim()], ['dtype', card.model.dtype.trim()], ['served_name', card.model.served_name?.trim() || undefined]])}`,
-    `devices: ${card.devices ?? 1}`,
-    `workload: ${formatInlineMap([
-      ['input_tokens', card.workload.input_tokens],
-      ['output_tokens', card.workload.output_tokens],
-      ['concurrency', card.workload.concurrency],
-      ['requests', card.workload.requests],
-      ['warmups', card.workload.warmups]
-    ])}`,
+  const lines: string[] = []
+  lines.push(`id: ${formatTopScalar(card.id.trim())}`)
+  if (card.pack?.trim()) {
+    lines.push(`pack: ${formatTopScalar(card.pack.trim())}`)
+  }
+  lines.push(
+    `card_version: ${Number.isInteger(card.card_version) && card.card_version >= 1 ? card.card_version : 1}`
+  )
+  lines.push(`title: ${formatTopScalar(card.title.trim())}`)
+  lines.push(`env: ${formatTopScalar(card.env.trim())}`)
+  lines.push(
+    `source: ${formatInlineMap([
+      ['repo', card.source.repo.trim()],
+      ['commit', card.source.commit.trim()]
+    ])}`
+  )
+  if (shouldEmitModel(card)) {
+    lines.push(
+      `model: ${formatInlineMap([
+        ['weights', card.model.weights.trim()],
+        ['dtype', card.model.dtype.trim()],
+        ['served_name', card.model.served_name?.trim() || undefined]
+      ])}`
+    )
+  }
+  lines.push(`devices: ${card.devices ?? 1}`)
+  if (shouldEmitWorkload(card)) {
+    lines.push(
+      `workload: ${formatInlineMap([
+        ['input_tokens', card.workload.input_tokens],
+        ['output_tokens', card.workload.output_tokens],
+        ['concurrency', card.workload.concurrency],
+        ['requests', card.workload.requests],
+        ['warmups', card.workload.warmups]
+      ])}`
+    )
+  }
+  lines.push(
     `metric: ${formatInlineMap([
       ['primary', card.metric.primary.trim()],
       ['name', card.metric.name?.trim() || undefined],
@@ -252,7 +308,7 @@ export function serializeCardYaml(card: ExperimentCardDraft): string {
       ['direction', card.metric.direction.trim()],
       ['target', card.metric.target]
     ])}`
-  ]
+  )
   const guardsFormatted = card.guards.map((g) =>
     formatInlineMap([
       ['metric', g.metric.trim()],
@@ -264,6 +320,7 @@ export function serializeCardYaml(card: ExperimentCardDraft): string {
     ])
   )
   lines.push(`guards: [${guardsFormatted.join(', ')}]`)
+
   if (card.secondary_metrics.length > 0) {
     const secFormatted = card.secondary_metrics.map((s) =>
       formatInlineMap([
@@ -275,134 +332,37 @@ export function serializeCardYaml(card: ExperimentCardDraft): string {
     )
     lines.push(`secondary_metrics: [${secFormatted.join(', ')}]`)
   }
+
+  const accEntries: [string, unknown][] = [
+    ['mode', card.accuracy.mode?.trim() || undefined],
+    ['suite', card.accuracy.suite.trim() || undefined],
+    ['min', card.accuracy.min],
+    ['min_correct', card.accuracy.min_correct],
+    ['max_errors', card.accuracy.max_errors],
+    ['atol', card.accuracy.atol],
+    ['rtol', card.accuracy.rtol]
+  ]
+  if (card.accuracy.extra) {
+    for (const [k, v] of Object.entries(card.accuracy.extra)) {
+      accEntries.push([k, v])
+    }
+  }
+  lines.push(`accuracy: ${formatInlineMap(accEntries)}`)
+  lines.push(`tunable: ${formatInlineList(card.tunable)}`)
+  lines.push(`frozen: ${formatInlineList(card.frozen)}`)
   lines.push(
-    `accuracy: ${formatInlineMap([
-      ['suite', card.accuracy.suite.trim()],
-      ['min', card.accuracy.min],
-      ['min_correct', card.accuracy.min_correct],
-      ['max_errors', card.accuracy.max_errors]
-    ])}`,
-    `tunable: ${formatInlineList(card.tunable)}`,
-    `frozen: ${formatInlineList(card.frozen)}`,
-    `budget: ${formatInlineMap([['wall_hours', card.budget.wall_hours], ['npu_jobs', card.budget.npu_jobs]])}`
+    `budget: ${formatInlineMap([
+      ['wall_hours', card.budget.wall_hours],
+      ['npu_jobs', card.budget.npu_jobs]
+    ])}`
   )
+  if (card.extraKeys) {
+    for (const [k, v] of Object.entries(card.extraKeys)) {
+      lines.push(...serializeYamlField(k, v, 0))
+    }
+  }
   if (card.notes.trim()) {
     lines.push(`notes: ${formatTopScalar(card.notes.trim())}`)
   }
-  if (card.extraKeys) {
-    for (const [k, v] of Object.entries(card.extraKeys)) {
-      lines.push(`${k}: ${formatFlowScalar(v)}`)
-    }
-  }
   return `${lines.join('\n')}\n`
-}
-
-function nonEmpty(s?: string | null): boolean {
-  return typeof s === 'string' && s.trim().length > 0
-}
-
-function validateWorkloadAndMetric(card: ExperimentCardDraft, errors: string[]): void {
-  const wl = card.workload
-  for (const field of ['input_tokens', 'output_tokens', 'concurrency', 'requests', 'warmups'] as const) {
-    const val = wl[field]
-    if (!Number.isInteger(val) || (field === 'warmups' ? (val ?? -1) < 0 : (val ?? 0) < 1)) {
-      errors.push(`workload.${field} 必须为有效整数`)
-    }
-  }
-  if (
-    typeof wl.concurrency === 'number' &&
-    typeof wl.requests === 'number' &&
-    Number.isInteger(wl.concurrency) &&
-    Number.isInteger(wl.requests) &&
-    wl.requests < wl.concurrency
-  ) {
-    errors.push('workload.requests 必须不少于 workload.concurrency')
-  }
-  if (!nonEmpty(card.metric.primary)) {
-    errors.push('metric.primary（主指标字段名）不能为空')
-  }
-  if (!['minimize', 'maximize', 'lower_is_better', 'higher_is_better'].includes(card.metric.direction)) {
-    errors.push('metric.direction 必须为 maximize / minimize')
-  }
-  for (const g of card.guards) {
-    if (!nonEmpty(g.metric)) {
-      errors.push('guards 每项必须填写 metric 字段名')
-    }
-    if (g.min === null && g.max === null) {
-      errors.push(`护栏 ${g.metric || '?'} 必须至少设置 min 或 max`)
-    }
-  }
-}
-
-export function validateCardDraft(card: ExperimentCardDraft): string[] {
-  const errors: string[] = []
-  if (!nonEmpty(card.id) || !/^[a-zA-Z0-9][a-zA-Z0-9._-]{1,63}$/.test(card.id.trim())) {
-    errors.push('id 必须为 2–64 位字母/数字/短横线/下划线/点')
-  }
-  if (!Number.isInteger(card.card_version) || card.card_version < 1) {
-    errors.push('card_version 必须为正整数')
-  }
-  if (!nonEmpty(card.title)) {
-    errors.push('title（实验标题）不能为空')
-  }
-  if (!nonEmpty(card.env)) {
-    errors.push('env（环境档案名）不能为空')
-  }
-  if (!nonEmpty(card.source.repo) || !nonEmpty(card.source.commit)) {
-    errors.push('source 必须填写 repo 与 commit')
-  }
-  if (!nonEmpty(card.model.weights) || !nonEmpty(card.model.dtype)) {
-    errors.push('model 必须填写 weights 与 dtype')
-  }
-  if (!Number.isInteger(card.devices) || (card.devices ?? 0) < 1) {
-    errors.push('devices（卡数）必须为正整数')
-  }
-  validateWorkloadAndMetric(card, errors)
-  if (!nonEmpty(card.accuracy.suite)) {
-    errors.push('accuracy.suite（精度套件）不能为空')
-  }
-  if (typeof card.accuracy.min !== 'number' && typeof card.accuracy.min_correct !== 'number') {
-    errors.push('accuracy 必须至少设置 min（比例门槛）或 min_correct（最低答对题数）')
-  }
-  if (card.tunable.length === 0) {
-    errors.push('tunable（可调范围）不能为空')
-  }
-  if (card.frozen.length === 0) {
-    errors.push('frozen（冻结范围）不能为空')
-  }
-  if (typeof card.budget.wall_hours !== 'number' || card.budget.wall_hours <= 0) {
-    errors.push('budget.wall_hours 必须为正数')
-  }
-  if (!Number.isInteger(card.budget.npu_jobs) || (card.budget.npu_jobs ?? 0) < 1) {
-    errors.push('budget.npu_jobs 必须为正整数')
-  }
-  return errors
-}
-
-export function renderCardIntakeSnippet(card: ExperimentCardDraft): string {
-  const dirLabel =
-    card.metric.direction === 'maximize' || card.metric.direction === 'higher_is_better' ? '越高越好' : '越低越好'
-  const guardSummary =
-    card.guards.length > 0
-      ? card.guards
-          .map((g) => {
-            const bounds = [
-              typeof g.min === 'number' ? `>= ${g.min}` : null,
-              typeof g.max === 'number' ? `<= ${g.max}` : null
-            ]
-              .filter(Boolean)
-              .join(' 且 ')
-            return `${g.name || g.metric} ${bounds}${g.unit ? ` ${g.unit}` : ''}`
-          })
-          .join('；')
-      : '无'
-  return [
-    `@serving-coordinator 请按实验卡 ${card.id}（v${card.card_version}）执行 experiment-intake 体检并准备冻结：`,
-    `- 标题：${card.title}`,
-    `- 环境档案：${card.env}（${card.devices ?? 1} 卡），起点 commit：${card.source.commit.slice(0, 12)}`,
-    `- 负载：in=${card.workload.input_tokens} / out=${card.workload.output_tokens} / c=${card.workload.concurrency} / n=${card.workload.requests} / warmup=${card.workload.warmups}`,
-    `- 主指标：${card.metric.name || card.metric.primary}（${card.metric.primary}，${dirLabel}${typeof card.metric.target === 'number' ? `，目标 ${card.metric.target}${card.metric.unit ? ` ${card.metric.unit}` : ''}` : ''}）`,
-    `- 护栏与精度：${guardSummary}；精度套件 ${card.accuracy.suite}`,
-    `- 预算：${card.budget.wall_hours} 小时 / ${card.budget.npu_jobs} 次作业`
-  ].join('\n')
 }

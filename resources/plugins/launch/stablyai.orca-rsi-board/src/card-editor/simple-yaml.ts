@@ -1,4 +1,9 @@
-// Browser-safe minimal YAML subset parser for Experiment Cards (zero external dependencies).
+// Browser-safe YAML subset parser and lossless recursive serializer.
+// Mirrors core/skills/experiment-intake/scripts/card.mjs with zero Node.js dependencies.
+
+function isPlainRecord(v: unknown): v is Record<string, unknown> {
+  return Boolean(v) && typeof v === 'object' && !Array.isArray(v)
+}
 
 function stripComment(line: string): string {
   let inSingle = false
@@ -114,7 +119,10 @@ function parseScalar(raw: string): unknown {
   }
   if (s.startsWith('[') && s.endsWith(']')) {
     const inner = s.slice(1, -1).trim()
-    return inner ? splitTopLevel(inner, ',').map((item) => parseScalar(item)) : []
+    if (!inner) {
+      return []
+    }
+    return splitTopLevel(inner, ',').map((item) => parseScalar(item))
   }
   if (s.startsWith('{') && s.endsWith('}')) {
     const inner = s.slice(1, -1).trim()
@@ -127,15 +135,13 @@ function parseScalar(raw: string): unknown {
       if (idx < 0) {
         throw new Error(`无效的内联映射项: ${pair}`)
       }
-      obj[String(parseScalar(pair.slice(0, idx)))] = parseScalar(pair.slice(idx + 1))
+      const k = parseScalar(pair.slice(0, idx))
+      const v = parseScalar(pair.slice(idx + 1))
+      obj[String(k)] = v
     }
     return obj
   }
   return s
-}
-
-export function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
 
 export function parseSimpleYaml(text: string): Record<string, unknown> {
@@ -146,11 +152,8 @@ export function parseSimpleYaml(text: string): Record<string, unknown> {
     if (!cleaned.trim()) {
       continue
     }
-    lines.push({
-      indent: cleaned.length - cleaned.trimStart().length,
-      text: cleaned.trim(),
-      lineNo: i + 1
-    })
+    const indent = cleaned.length - cleaned.trimStart().length
+    lines.push({ indent, text: cleaned.trim(), lineNo: i + 1 })
   }
 
   let pos = 0
@@ -163,15 +166,17 @@ export function parseSimpleYaml(text: string): Record<string, unknown> {
     if (first.indent < expectedIndent) {
       return null
     }
-    return first.text === '-' || first.text.startsWith('- ')
-      ? parseSequence(first.indent)
-      : parseMapping(first.indent)
+    if (first.text === '-' || first.text.startsWith('- ')) {
+      return parseSequence(first.indent)
+    }
+    return parseMapping(first.indent)
   }
 
   function parseBlockScalar(parentIndent: number): string {
+    const startLineIdx = lines[pos - 1].lineNo
     const collected: string[] = []
     let blockIndent: number | null = null
-    let rawIdx = lines[pos - 1].lineNo
+    let rawIdx = startLineIdx
     while (rawIdx < rawLines.length) {
       const rawLine = rawLines[rawIdx]
       if (!rawLine.trim()) {
@@ -205,7 +210,11 @@ export function parseSimpleYaml(text: string): Record<string, unknown> {
       const rest = line.text === '-' ? '' : line.text.slice(2).trim()
       pos += 1
       if (!rest) {
-        arr.push(pos < lines.length && lines[pos].indent > baseIndent ? parseBlock(lines[pos].indent) : null)
+        if (pos < lines.length && lines[pos].indent > baseIndent) {
+          arr.push(parseBlock(lines[pos].indent))
+        } else {
+          arr.push(null)
+        }
         continue
       }
       const colonIdx = findTopLevelColon(rest)
@@ -213,11 +222,15 @@ export function parseSimpleYaml(text: string): Record<string, unknown> {
         const obj: Record<string, unknown> = {}
         const key = String(parseScalar(rest.slice(0, colonIdx)))
         const valRaw = rest.slice(colonIdx + 1).trim()
-        obj[key] = valRaw
-          ? parseScalar(valRaw)
-          : pos < lines.length && lines[pos].indent > baseIndent + 2
-            ? parseBlock(lines[pos].indent)
-            : null
+        if (valRaw === '|' || valRaw === '|-') {
+          obj[key] = parseBlockScalar(baseIndent)
+        } else if (valRaw) {
+          obj[key] = parseScalar(valRaw)
+        } else if (pos < lines.length && lines[pos].indent > baseIndent) {
+          obj[key] = parseBlock(lines[pos].indent)
+        } else {
+          obj[key] = null
+        }
         while (pos < lines.length && lines[pos].indent > baseIndent) {
           const sub = lines[pos]
           const c2 = findTopLevelColon(sub.text)
@@ -274,4 +287,152 @@ export function parseSimpleYaml(text: string): Record<string, unknown> {
 
   const parsed = parseBlock(0)
   return isPlainRecord(parsed) ? parsed : {}
+}
+
+export function formatFlowScalar(val: unknown): string {
+  if (val === null || val === undefined) {
+    return 'null'
+  }
+  if (typeof val === 'number' || typeof val === 'boolean') {
+    return String(val)
+  }
+  const s = String(val)
+  if (s === '') {
+    return '""'
+  }
+  if (
+    /[,[\]{}#:"'\n\r]/.test(s) ||
+    /^\s|\s$/.test(s) ||
+    ['true', 'false', 'null', '~'].includes(s) ||
+    /^-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d{1,3})?$/.test(s)
+  ) {
+    return JSON.stringify(s)
+  }
+  return s
+}
+
+export function formatTopScalar(val: string, indent = 0): string {
+  if (!val) {
+    return '""'
+  }
+  if (val.includes('\n')) {
+    const pad = ' '.repeat(indent + 2)
+    return `|\n${val
+      .split('\n')
+      .map((l) => `${pad}${l}`)
+      .join('\n')}`
+  }
+  if (
+    /^[\s[{'"#]|:\s|\s#|[\s]$/.test(val) ||
+    ['true', 'false', 'null', '~'].includes(val) ||
+    /^-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d{1,3})?$/.test(val)
+  ) {
+    return JSON.stringify(val)
+  }
+  return val
+}
+
+function isSimplePrimitive(v: unknown): boolean {
+  if (v === null || v === undefined || typeof v === 'number' || typeof v === 'boolean') {
+    return true
+  }
+  return typeof v === 'string' && !v.includes('\n')
+}
+
+function isFlowSafeObject(obj: Record<string, unknown>): boolean {
+  for (const val of Object.values(obj)) {
+    if (isSimplePrimitive(val)) {
+      continue
+    }
+    if (Array.isArray(val) && val.every((item) => isSimplePrimitive(item))) {
+      continue
+    }
+    return false
+  }
+  return true
+}
+
+function formatFlowValue(val: unknown): string {
+  if (Array.isArray(val)) {
+    return `[${val.map((item) => formatFlowValue(item)).join(', ')}]`
+  }
+  if (isPlainRecord(val)) {
+    const pairs = Object.entries(val)
+      .filter(([, v]) => v !== undefined)
+      .map(([k, v]) => `${formatFlowScalar(k)}: ${formatFlowValue(v)}`)
+    return `{${pairs.join(', ')}}`
+  }
+  return formatFlowScalar(val)
+}
+
+export function formatInlineMap(entries: [string, unknown][]): string {
+  const filtered = entries.filter(([, v]) => v !== undefined && v !== null && v !== '')
+  return `{${filtered.map(([k, v]) => `${formatFlowScalar(k)}: ${formatFlowValue(v)}`).join(', ')}}`
+}
+
+export function formatInlineList(items: unknown[]): string {
+  return `[${items.map((x) => formatFlowValue(x)).join(', ')}]`
+}
+
+function serializeNestedMapping(obj: Record<string, unknown>, indent: number): string[] {
+  const out: string[] = []
+  for (const [k, v] of Object.entries(obj)) {
+    if (v === undefined) {
+      continue
+    }
+    out.push(...serializeYamlField(k, v, indent))
+  }
+  return out
+}
+
+/** Losslessly serialize any YAML field (scalars, nested mappings, arrays of objects/arrays, multiline text). */
+export function serializeYamlField(key: string, val: unknown, indent = 0): string[] {
+  const pad = ' '.repeat(indent)
+  const safeKey = formatFlowScalar(key)
+  if (val === null || val === undefined) {
+    return [`${pad}${safeKey}: null`]
+  }
+  if (typeof val === 'number' || typeof val === 'boolean') {
+    return [`${pad}${safeKey}: ${String(val)}`]
+  }
+  if (typeof val === 'string') {
+    return [`${pad}${safeKey}: ${formatTopScalar(val, indent)}`]
+  }
+  if (Array.isArray(val)) {
+    if (val.length === 0) {
+      return [`${pad}${safeKey}: []`]
+    }
+    if (val.every((item) => isSimplePrimitive(item))) {
+      return [`${pad}${safeKey}: ${formatInlineList(val)}`]
+    }
+    const out = [`${pad}${safeKey}:`]
+    const itemPad = ' '.repeat(indent + 2)
+    for (const item of val) {
+      if (isSimplePrimitive(item)) {
+        out.push(`${itemPad}- ${formatFlowScalar(item)}`)
+      } else if (Array.isArray(item) && item.every((sub) => isSimplePrimitive(sub))) {
+        out.push(`${itemPad}- ${formatInlineList(item)}`)
+      } else if (isPlainRecord(item) && isFlowSafeObject(item)) {
+        out.push(`${itemPad}- ${formatFlowValue(item)}`)
+      } else if (isPlainRecord(item)) {
+        out.push(`${itemPad}-`)
+        out.push(...serializeNestedMapping(item, indent + 4))
+      } else {
+        out.push(`${itemPad}- ${formatFlowValue(item)}`)
+      }
+    }
+    return out
+  }
+  if (isPlainRecord(val)) {
+    const entries = Object.entries(val).filter(([, v]) => v !== undefined)
+    if (entries.length === 0) {
+      return [`${pad}${safeKey}: {}`]
+    }
+    const out = [`${pad}${safeKey}:`]
+    for (const [subKey, subVal] of entries) {
+      out.push(...serializeYamlField(subKey, subVal, indent + 2))
+    }
+    return out
+  }
+  return [`${pad}${safeKey}: ${formatFlowScalar(val)}`]
 }

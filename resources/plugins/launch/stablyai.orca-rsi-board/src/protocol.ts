@@ -104,6 +104,7 @@ export type BoardDecisionRecord = {
   rationale: string
   rootCause: string | null
   independentRetestExperimentId?: string | null
+  allowRegressionReason?: string | null
   groupRef?: BoardGroupRef | null
   at: string
 }
@@ -141,17 +142,46 @@ export type BoardProposal = {
   updatedAt?: string
 }
 
+export type BoardGuardResult = {
+  metric: string
+  name?: string
+  value: number | null
+  min?: number | null
+  max?: number | null
+  passed: boolean
+}
+
+export type BoardAccuracyCheck = {
+  check: string
+  value?: unknown
+  min?: number
+  max?: number
+  passed: boolean
+}
+
+export type BoardAccuracyDetail = {
+  suite?: string
+  file?: string
+  samplesCount?: number | null
+  passed?: boolean
+  checks?: BoardAccuracyCheck[]
+}
+
 export type BoardExperiment = {
   id: string
   proposalId?: string | null
   track?: string
   kind: string
   jobId?: string | null
+  evidenceJobId?: string | null
+  runId?: string | null
   commitSha?: string | null
   configurationSha256?: string | null
   evidenceDir?: string | null
   status: string
   accuracyPassed?: boolean
+  accuracyDetail?: BoardAccuracyDetail | null
+  guardResults?: BoardGuardResult[]
   cardVersion?: number
   staleContract?: boolean
   verdicts?: {
@@ -189,6 +219,8 @@ export type BoardTimelineItem = {
   id: string
   lane: string
   category?: string
+  jobState?: string
+  track?: string
   label: string
   refId?: string
   groupRef?: BoardGroupRef | null
@@ -228,6 +260,8 @@ export type BoardData = {
     workload?: Record<string, unknown>
     spec?: Record<string, unknown>
     constraints?: string[]
+    guards?: { key?: string; metric?: string; name?: string; unit?: string; min?: number | null; max?: number | null }[]
+    accuracyPolicy?: { suite?: string; min?: number; min_correct?: number; max_errors?: number } | null
     primaryMetricKey?: string | null
     primaryMetricSpec?: Partial<BoardMetricSlot> | null
     secondaryMetricSpecs?: Partial<BoardMetricSlot>[]
@@ -288,12 +322,15 @@ export type BoardNpuQueueJob = {
   isOwnUser?: boolean
 }
 
+export type BoardNpuTargetSource = 'settings' | 'query' | 'board' | 'env_yaml' | 'none'
+
 export type BoardNpuQueueSnapshot = {
   ok: boolean
   configured: boolean
   sshTarget: string | null
   sshUser: string | null
   queueTool: string
+  targetSource?: BoardNpuTargetSource
   fetchedAt: string
   activeCount: number
   queuedCount: number

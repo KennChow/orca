@@ -1,40 +1,32 @@
-// Read-only NPU queue status inspector for trusted-worker plugins.
-// Runs only `qrun-next devices` and `qrun-next list` over SSH BatchMode=yes; never submits or modifies jobs.
-import { execFile } from 'node:child_process'
-import { existsSync } from 'node:fs'
-import { readFile } from 'node:fs/promises'
-import { dirname, join, resolve } from 'node:path'
-import { promisify } from 'node:util'
-import type {
-  BoardData,
-  BoardNpuCardSlot,
-  BoardNpuQueueJob,
-  BoardNpuQueueQuery,
-  BoardNpuQueueSnapshot
-} from './protocol'
+// Read-only server NPU queue parser for `qrun-next` outputs.
+import type { BoardNpuCardSlot, BoardNpuQueueJob, BoardNpuTargetSource } from './protocol'
 
-const execFileAsync = promisify(execFile)
-const QRUN_SPLIT_MARKER = '__QRUN_SPLIT__'
+export { fetchNpuQueueSnapshot, resolveNpuServer, type SshCommandRunner } from './npu-queue-runner'
 
 export type ResolvedNpuServer = {
   configured: boolean
   sshTarget: string | null
   sshUser: string | null
   queueTool: string
-}
-
-function normalizeCardState(raw: string): BoardNpuCardSlot['state'] {
-  const s = raw.trim().toLowerCase()
-  if (s === 'available' || s === 'free' || s === 'idle') {return 'available'}
-  if (s === 'blocked' || s === 'error' || s === 'offline' || s === 'fault') {return 'blocked'}
-  if (s === 'busy' || s === 'allocated' || s === 'running' || s === 'occupied' || s === 'in_use') {
-    return 'busy'
-  }
-  return 'unknown'
+  targetSource: BoardNpuTargetSource
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+function normalizeCardState(raw: string): BoardNpuCardSlot['state'] {
+  const s = raw.trim().toLowerCase()
+  if (s === 'available' || s === 'free' || s === 'idle') {
+    return 'available'
+  }
+  if (s === 'blocked' || s === 'error' || s === 'offline' || s === 'fault') {
+    return 'blocked'
+  }
+  if (s === 'busy' || s === 'allocated' || s === 'running' || s === 'occupied' || s === 'in_use') {
+    return 'busy'
+  }
+  return 'unknown'
 }
 
 export function parseQrunDevicesJson(raw: string): BoardNpuCardSlot[] {
@@ -78,39 +70,106 @@ export function parseQrunDevicesJson(raw: string): BoardNpuCardSlot[] {
   }
 }
 
-function classifyJobStatus(raw: string): BoardNpuQueueJob['status'] {
-  const s = raw.trim().toLowerCase()
-  if (s.includes('阻塞') || s.includes('blocked')) {return 'blocked'}
-  if (s.includes('运行中') || s === 'running') {return 'running'}
-  if (s.includes('排队') || s.includes('queued') || s.includes('pending')) {return 'queued'}
-  if (s.includes('已完成') || s.includes('completed') || s.includes('finished')) {return 'finished'}
-  if (s.includes('失败') || s.includes('failed')) {return 'failed'}
-  if (s.includes('已取消') || s.includes('cancel')) {return 'cancelled'}
+function normalizeJobStatus(raw: string): BoardNpuQueueJob['status'] {
+  const s = raw.replace(/\([^)]*\)/g, '').trim().toLowerCase()
+  if (s === 'running' || s === 'active' || s === '运行中') {
+    return 'running'
+  }
+  if (s === 'queued' || s === 'waiting' || s === 'pending' || s === '排队中') {
+    return 'queued'
+  }
+  if (s === 'blocked' || s === '阻塞') {
+    return 'blocked'
+  }
+  if (s === 'finished' || s === 'completed' || s === 'done' || s === '已完成' || s === '成功') {
+    return 'finished'
+  }
+  if (s === 'failed' || s === 'error' || s === 'timeout' || s === '失败' || s === '超时') {
+    return 'failed'
+  }
+  if (s === 'cancelled' || s === 'canceled' || s === '已取消' || s === '取消') {
+    return 'cancelled'
+  }
   return 'unknown'
 }
 
-function parseCardIds(cardsExpr: string): number[] {
-  const cleaned = cardsExpr.replace(/^历史:/, '').trim()
-  if (!cleaned || /^申请|^请求/.test(cleaned)) {return []}
-  const ids = new Set<number>()
-  for (const part of cleaned.split(',')) {
-    const range = part.trim().match(/^(\d+)\s*-\s*(\d+)$/)
-    if (range) {
-      const lo = Number.parseInt(range[1], 10)
-      const hi = Number.parseInt(range[2], 10)
-      for (let i = lo; i <= hi && i - lo <= 16; i += 1) {ids.add(i)}
-      continue
-    }
-    const single = part.trim().match(/^(\d+)$/)
-    if (single) {ids.add(Number.parseInt(single[1], 10))}
+function parseCardIds(cardsText: string): number[] {
+  const cleaned = cardsText.replace(/^(?:历史|hist|cards?)\s*[:：]\s*/i, '').trim()
+  if (!cleaned || cleaned === '-' || cleaned === '--') {
+    return []
   }
-  return [...ids]
+  const out = new Set<number>()
+  for (const part of cleaned.split(/[,，\s]+/)) {
+    const range = part.match(/^(\d+)\s*-\s*(\d+)$/)
+    if (range) {
+      const lo = Number(range[1])
+      const hi = Number(range[2])
+      if (Number.isInteger(lo) && Number.isInteger(hi) && hi >= lo && hi - lo <= 64) {
+        for (let i = lo; i <= hi; i += 1) {
+          out.add(i)
+        }
+      }
+    } else if (/^\d+$/.test(part)) {
+      out.add(Number(part))
+    }
+  }
+  return [...out].sort((a, b) => a - b)
+}
+
+function parseQrunSummaryLine(line: string): { total: number; active: number; queued: number } | null {
+  const m =
+    line.match(/共\s*(\d+)\s*项\s+活动\s*(\d+)\s+排队\s*(\d+)/) ??
+    line.match(/总计[:：]\s*(\d+)\s*\|\s*活跃[:：]\s*(\d+)\s*\|\s*排队[:：]\s*(\d+)/) ??
+    line.match(/Total[:：]\s*(\d+)\s*\|\s*Active[:：]\s*(\d+)\s*\|\s*Queued[:：]\s*(\d+)/i)
+  if (!m) {
+    return null
+  }
+  return { total: Number(m[1]) || 0, active: Number(m[2]) || 0, queued: Number(m[3]) || 0 }
+}
+
+function parseQrunTableRow(
+  line: string,
+  ownUser?: string | null
+): { kind: 'header' | 'skip' | 'job'; job?: BoardNpuQueueJob } {
+  if (!line.includes('│') && !line.includes('|')) {
+    return { kind: 'skip' }
+  }
+  const cells = line
+    .split(/[│|]/)
+    .map((c) => c.trim())
+    .filter((c, idx, arr) => !(idx === 0 && c === '') && !(idx === arr.length - 1 && c === ''))
+  if (cells.length < 7) {
+    return { kind: 'skip' }
+  }
+  const [jobId, user, rawStatus, cards, elapsed, submittedAt, ...rest] = cells
+  const lowId = jobId.toLowerCase()
+  if (jobId === '任务ID' || jobId === '任务 ID' || lowId === 'job_id' || lowId === 'id') {
+    return { kind: 'header' }
+  }
+  if (!jobId || /^[─━═-]+$/.test(jobId)) {
+    return { kind: 'skip' }
+  }
+  return {
+    kind: 'job',
+    job: {
+      jobId,
+      user,
+      status: normalizeJobStatus(rawStatus),
+      rawStatus,
+      cards,
+      elapsed,
+      submittedAt,
+      name: rest.join(' | ').trim(),
+      isOwnUser: Boolean(ownUser && user === ownUser)
+    }
+  }
 }
 
 export function parseQrunListOutput(
   raw: string,
   ownUser?: string | null
 ): {
+  recognized: boolean
   totalCount: number
   activeCount: number
   queuedCount: number
@@ -118,71 +177,74 @@ export function parseQrunListOutput(
   activeJobs: BoardNpuQueueJob[]
   recentJobs: BoardNpuQueueJob[]
 } {
-  const lines = raw.split(/\r?\n/)
+  let recognized = false
   let totalCount = 0
   let activeCount = 0
   let queuedCount = 0
-  for (const line of lines) {
-    const m = line.match(/共\s*(\d+)\s*项.*?活动\s*(\d+).*?排队\s*(\d+)/)
-    if (m) {
-      totalCount = Number.parseInt(m[1], 10)
-      activeCount = Number.parseInt(m[2], 10)
-      queuedCount = Number.parseInt(m[3], 10)
-      break
-    }
-  }
-
+  let blockedCount = 0
   const activeJobs: BoardNpuQueueJob[] = []
   const recentJobs: BoardNpuQueueJob[] = []
-  let blockedCount = 0
 
-  for (const line of lines) {
-    const trimmed = line.trim()
-    if (!trimmed.startsWith('│') && !trimmed.startsWith('|')) {continue}
-    const sep = trimmed.startsWith('│') ? '│' : '|'
-    const cells = trimmed
-      .split(sep)
-      .slice(1, -1)
-      .map((c) => c.trim())
-    if (cells.length < 7) {continue}
-    if (cells[0] === '任务 ID' || cells[0].toLowerCase() === 'job id' || /^[-─]+$/.test(cells[0])) {
+  for (const rawLine of raw.split(/\r?\n/)) {
+    const line = rawLine.trim()
+    if (!line) {
       continue
     }
-    const [jobId, user, rawStatus, cards, elapsed, submittedAt, name] = cells
-    const status = classifyJobStatus(rawStatus)
-    if (status === 'blocked') {blockedCount += 1}
-    const job: BoardNpuQueueJob = {
-      jobId,
-      user,
-      status,
-      rawStatus,
-      cards,
-      elapsed,
-      submittedAt,
-      name,
-      isOwnUser: Boolean(ownUser && user === ownUser)
+    if (/^(?:no jobs|empty queue|暂无作业|当前无作业)/i.test(line)) {
+      recognized = true
+      continue
     }
-    if (status === 'running' || status === 'queued' || status === 'blocked') {
-      if (activeJobs.length < 12) {activeJobs.push(job)}
+    const summary = parseQrunSummaryLine(line)
+    if (summary) {
+      recognized = true
+      totalCount = summary.total
+      activeCount = summary.active
+      queuedCount = summary.queued
+      continue
+    }
+    const row = parseQrunTableRow(line, ownUser)
+    if (row.kind === 'header') {
+      recognized = true
+      continue
+    }
+    if (row.kind !== 'job' || !row.job) {
+      continue
+    }
+    recognized = true
+    const job = row.job
+    if (job.status === 'blocked') {
+      blockedCount += 1
+    }
+    if (job.status === 'running' || job.status === 'queued' || job.status === 'blocked') {
+      if (activeJobs.length < 12) {
+        activeJobs.push(job)
+      }
     } else if (recentJobs.length < 5) {
       recentJobs.push(job)
     }
   }
 
-  if (activeCount === 0 && activeJobs.some((j) => j.status === 'running' || j.status === 'blocked')) {
-    activeCount = activeJobs.filter((j) => j.status === 'running' || j.status === 'blocked').length
+  // Keep running, queued, and blocked counts strictly mutually exclusive
+  const runningInList = activeJobs.filter((j) => j.status === 'running').length
+  const queuedInList = activeJobs.filter((j) => j.status === 'queued').length
+  if (activeCount === 0 && runningInList > 0) {
+    activeCount = runningInList
+  } else if (blockedCount > 0 && runningInList === 0 && activeCount === blockedCount) {
+    activeCount = 0
   }
-  if (queuedCount === 0 && activeJobs.some((j) => j.status === 'queued')) {
-    queuedCount = activeJobs.filter((j) => j.status === 'queued').length
+  if (queuedCount === 0 && queuedInList > 0) {
+    queuedCount = queuedInList
   }
-  return { totalCount, activeCount, queuedCount, blockedCount, activeJobs, recentJobs }
+  return { recognized, totalCount, activeCount, queuedCount, blockedCount, activeJobs, recentJobs }
 }
 
-function enrichCardsWithJobs(cards: BoardNpuCardSlot[], activeJobs: BoardNpuQueueJob[]): BoardNpuCardSlot[] {
+export function enrichCardsWithJobs(cards: BoardNpuCardSlot[], activeJobs: BoardNpuQueueJob[]): BoardNpuCardSlot[] {
   const copy = cards.map((c) => ({ ...c }))
   const byId = new Map<number, BoardNpuCardSlot>(copy.map((c) => [c.id, c]))
   for (const job of activeJobs) {
-    if (job.status !== 'running' && job.status !== 'blocked') {continue}
+    if (job.status !== 'running' && job.status !== 'blocked') {
+      continue
+    }
     for (const cardId of parseCardIds(job.cards)) {
       let slot = byId.get(cardId)
       if (!slot) {
@@ -194,16 +256,23 @@ function enrichCardsWithJobs(cards: BoardNpuCardSlot[], activeJobs: BoardNpuQueu
         byId.set(cardId, slot)
         copy.push(slot)
       }
-      if (job.status === 'blocked') {slot.state = 'blocked'}
-      else if (slot.state === 'available' || slot.state === 'unknown') {slot.state = 'busy'}
-      if (!slot.jobId) {slot.jobId = job.jobId}
-      if (!slot.user) {slot.user = job.user}
+      if (job.status === 'blocked') {
+        slot.state = 'blocked'
+      } else if (slot.state === 'available' || slot.state === 'unknown') {
+        slot.state = 'busy'
+      }
+      if (!slot.jobId) {
+        slot.jobId = job.jobId
+      }
+      if (!slot.user) {
+        slot.user = job.user
+      }
     }
   }
   return copy.sort((a, b) => a.id - b.id)
 }
 
-function parseEnvYamlServerFields(yamlText: string): {
+export function parseEnvYamlServerFields(yamlText: string): {
   sshTarget: string | null
   sshUser: string | null
   queueTool: string | null
@@ -214,200 +283,29 @@ function parseEnvYamlServerFields(yamlText: string): {
   let queueTool: string | null = null
   for (const rawLine of yamlText.split(/\r?\n/)) {
     const line = rawLine.replace(/#.*$/, '')
-    if (!line.trim()) {continue}
+    if (!line.trim()) {
+      continue
+    }
     const indent = line.length - line.trimStart().length
     const m = line.trim().match(/^([a-zA-Z0-9_-]+):\s*(.*)$/)
-    if (!m) {continue}
+    if (!m) {
+      continue
+    }
     const key = m[1]
     const val = m[2].trim().replace(/^['"]|['"]$/g, '')
     if (indent === 0) {
       section = key
       continue
     }
-    if (section === 'ssh' && key === 'target' && val) {sshTarget = val}
-    if (section === 'ssh' && key === 'user' && val) {sshUser = val}
-    if (section === 'queue' && key === 'tool' && val) {queueTool = val}
+    if (section === 'ssh' && key === 'target' && val) {
+      sshTarget = val
+    }
+    if (section === 'ssh' && key === 'user' && val) {
+      sshUser = val
+    }
+    if (section === 'queue' && key === 'tool' && val) {
+      queueTool = val
+    }
   }
   return { sshTarget, sshUser, queueTool }
-}
-
-async function readEnvYamlFallback(
-  envName: string | null | undefined,
-  anchorPaths: (string | null | undefined)[]
-): Promise<{ sshTarget: string | null; sshUser: string | null; queueTool: string | null } | null> {
-  if (!envName || !envName.trim()) {return null}
-  const safeEnv = envName.trim()
-  if (safeEnv.includes('/') || safeEnv.includes('..')) {return null}
-  for (const anchor of anchorPaths) {
-    if (!anchor) {continue}
-    let cur = resolve(dirname(anchor))
-    for (let depth = 0; depth < 7; depth += 1) {
-      const candidate = join(cur, 'envs', safeEnv, 'env.yaml')
-      if (existsSync(candidate)) {
-        try {
-          const text = await readFile(candidate, 'utf8')
-          return parseEnvYamlServerFields(text)
-        } catch {
-          return null
-        }
-      }
-      const parent = dirname(cur)
-      if (parent === cur) {break}
-      cur = parent
-    }
-  }
-  return null
-}
-
-export async function resolveNpuServer(options: {
-  board?: BoardData | null
-  boardPath?: string | null
-  query?: BoardNpuQueueQuery | null
-  settingsTarget?: string | null
-}): Promise<ResolvedNpuServer> {
-  const explicitTarget =
-    (options.query?.sshTarget || '').trim() || (options.settingsTarget || '').trim()
-  const boardServer = options.board?.scenario?.envServer
-  let sshTarget = explicitTarget || (boardServer?.sshTarget || '').trim() || null
-  let sshUser = (options.query?.sshUser || '').trim() || (boardServer?.sshUser || '').trim() || null
-  let queueTool =
-    (options.query?.queueTool || '').trim() || (boardServer?.queueTool || '').trim() || 'qrun-next'
-
-  if (!sshTarget) {
-    const envName = options.query?.envName || options.board?.scenario?.experimentCard?.env || null
-    const fromEnv = await readEnvYamlFallback(envName, [
-      options.query?.cardPath,
-      options.board?.scenario?.experimentCard?.path,
-      options.boardPath
-    ])
-    if (fromEnv?.sshTarget) {
-      sshTarget = fromEnv.sshTarget
-      sshUser = sshUser || fromEnv.sshUser
-      queueTool = fromEnv.queueTool || queueTool
-    }
-  }
-
-  return {
-    configured: Boolean(sshTarget),
-    sshTarget,
-    sshUser,
-    queueTool
-  }
-}
-
-export type SshCommandRunner = (
-  args: string[]
-) => Promise<{ stdout: string; stderr: string }>
-
-async function defaultSshRunner(args: string[]): Promise<{ stdout: string; stderr: string }> {
-  const { stdout, stderr } = await execFileAsync('ssh', args, {
-    timeout: 10_000,
-    maxBuffer: 2 * 1024 * 1024
-  })
-  return { stdout: String(stdout || ''), stderr: String(stderr || '') }
-}
-
-function isSafeCommandToken(value: string): boolean {
-  return /^[a-zA-Z0-9._:@/-]+$/.test(value)
-}
-
-export async function fetchNpuQueueSnapshot(
-  server: ResolvedNpuServer,
-  runner: SshCommandRunner = defaultSshRunner
-): Promise<BoardNpuQueueSnapshot> {
-  const fetchedAt = new Date().toISOString()
-  if (!server.configured || !server.sshTarget) {
-    return {
-      ok: false,
-      configured: false,
-      sshTarget: null,
-      sshUser: server.sshUser,
-      queueTool: server.queueTool,
-      fetchedAt,
-      activeCount: 0,
-      queuedCount: 0,
-      blockedCount: 0,
-      totalCount: 0,
-      cards: [],
-      activeJobs: [],
-      recentJobs: [],
-      error: null,
-      recoveryCommand: null
-    }
-  }
-
-  const target = server.sshTarget.trim()
-  const tool = isSafeCommandToken(server.queueTool) ? server.queueTool : 'qrun-next'
-  if (!isSafeCommandToken(target)) {
-    return {
-      ok: false,
-      configured: true,
-      sshTarget: target,
-      sshUser: server.sshUser,
-      queueTool: tool,
-      fetchedAt,
-      activeCount: 0,
-      queuedCount: 0,
-      blockedCount: 0,
-      totalCount: 0,
-      cards: [],
-      activeJobs: [],
-      recentJobs: [],
-      error: `无效的 SSH 目标名称：${target}`,
-      recoveryCommand: null
-    }
-  }
-
-  const remoteCmd = `${tool} devices 2>/dev/null || true; printf '\\n${QRUN_SPLIT_MARKER}\\n'; ${tool} list`
-  const sshArgs = ['-o', 'BatchMode=yes', '-o', 'ConnectTimeout=5', target, remoteCmd]
-
-  try {
-    const { stdout } = await runner(sshArgs)
-    const splitIdx = stdout.indexOf(QRUN_SPLIT_MARKER)
-    const devicesRaw = splitIdx !== -1 ? stdout.slice(0, splitIdx) : ''
-    const listRaw = splitIdx !== -1 ? stdout.slice(splitIdx + QRUN_SPLIT_MARKER.length) : stdout
-
-    const parsedList = parseQrunListOutput(listRaw, server.sshUser)
-    const parsedCards = enrichCardsWithJobs(parseQrunDevicesJson(devicesRaw), parsedList.activeJobs)
-    return {
-      ok: true,
-      configured: true,
-      sshTarget: target,
-      sshUser: server.sshUser,
-      queueTool: tool,
-      fetchedAt,
-      activeCount: parsedList.activeCount,
-      queuedCount: parsedList.queuedCount,
-      blockedCount: parsedList.blockedCount,
-      totalCount: parsedList.totalCount,
-      cards: parsedCards,
-      activeJobs: parsedList.activeJobs,
-      recentJobs: parsedList.recentJobs,
-      error: null,
-      recoveryCommand: null
-    }
-  } catch (err) {
-    const rawMsg = err instanceof Error ? err.message : String(err)
-    const isConnIssue =
-      /Control socket|Permission denied|Connection refused|Connection closed|timed out|Could not resolve|No such file/i.test(
-        rawMsg
-      )
-    return {
-      ok: false,
-      configured: true,
-      sshTarget: target,
-      sshUser: server.sshUser,
-      queueTool: tool,
-      fetchedAt,
-      activeCount: 0,
-      queuedCount: 0,
-      blockedCount: 0,
-      totalCount: 0,
-      cards: [],
-      activeJobs: [],
-      recentJobs: [],
-      error: isConnIssue ? `SSH 未连接或超时（${target}）` : rawMsg.split('\n')[0].slice(0, 140),
-      recoveryCommand: `ssh -MNf ${target}`
-    }
-  }
 }

@@ -8,7 +8,7 @@ export type ParsedBoardDoc = {
 
 export function decodeBoardText(text: string): ParsedBoardDoc {
   try {
-    // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: board snapshot JSON is rendered defensively with optional chaining on every field.
+    // oxlint-disable-next-line typescript/consistent-type-assertions -- SAFETY: board snapshot JSON is materialized by LedgerStore and rendered defensively.
     return { raw: text, data: JSON.parse(text) as BoardData, parseError: null }
   } catch (err) {
     return {

@@ -783,9 +783,13 @@
         }
 
         const list = q.activeJobs && q.activeJobs.length > 0 ? q.activeJobs.slice(0, 4) : []
+        const expJobIds = new Set(
+          ((b && b.experiments) || []).flatMap((e) => [e.jobId, e.evidenceJobId]).filter(Boolean)
+        )
         for (const item of list) {
           const row = makeEl('div', 'npu-job-row')
-          const userTag = item.isOwnUser ? `${item.user}(本人)` : item.user
+          const scope = expJobIds.has(item.jobId) ? '本实验' : item.isOwnUser ? '本人其他' : '全机'
+          const userTag = `${item.user}(${scope})`
           row.appendChild(makeEl('span', 'mono', `${userTag} · ${item.cards} · ${item.name}`))
           row.appendChild(makeEl('span', `badge ${item.status === 'blocked' ? 'b-blocked' : item.status === 'running' ? 'b-running' : 'b-queued'}`, JOB_STATE_LABEL[item.status] || item.rawStatus))
           npuQueueListEl.appendChild(row)
@@ -858,7 +862,7 @@
           return
         }
         const b = snap.board
-        projectTitleEl.textContent = b.project || 'RSI 看板'
+        projectTitleEl.textContent = b.project || 'Serving 看板'
         const cardTag = b.scenario && b.scenario.experimentCard && b.scenario.experimentCard.id
           ? `${b.scenario.experimentCard.id} v${b.scenario.experimentCard.cardVersion ?? 1} · `
           : ''
@@ -1056,6 +1060,9 @@
       })
 
       orca.plugin.on('npu.queue.updated', (q) => {
+        if (lastNpuQueue && lastNpuQueue.sshTarget && q && q.sshTarget && q.sshTarget !== lastNpuQueue.sshTarget) {
+          return
+        }
         lastNpuQueue = q
         renderNpuQueue(lastNpuQueue, lastSnap && lastSnap.board)
       })

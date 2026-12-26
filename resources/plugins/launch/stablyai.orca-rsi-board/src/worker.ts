@@ -2,18 +2,19 @@ import { existsSync, watch } from 'node:fs'
 import { readFile } from 'node:fs/promises'
 import { basename, dirname } from 'node:path'
 import type { OrcaWorkerApi } from 'orca/worker'
-import { getJobStateLabel } from './labels'
 import { fetchNpuQueueSnapshot, resolveNpuServer, type ResolvedNpuServer } from './npu-queue'
 import type {
   BoardData,
   BoardGroupRef,
   BoardHostCapabilities,
-  BoardMetricSlot,
   BoardNpuQueueQuery,
   BoardNpuQueueSnapshot,
   BoardSnapshotMessage,
   GroupActionResult
 } from './protocol'
+import { formatStatusBar } from './worker-status'
+
+export { formatMetricBrief } from './worker-status'
 
 export const DEFAULT_BOARD_PATH = ''
 
@@ -26,16 +27,33 @@ type WatcherHandle = {
   on(event: 'error', listener: (err: unknown) => void): void
 }
 
+type ExtendedHostApi = {
+  has(method: string): boolean
+  call(method: string, params?: Record<string, unknown>): Promise<unknown>
+}
+
+type ActiveNpuSubscription = {
+  query: BoardNpuQueueQuery | null
+  lastUserActivityAt: number
+}
+
 let activeWatcher: WatcherHandle | null = null
 let debounceTimer: ReturnType<typeof setTimeout> | null = null
 let npuPollTimer: ReturnType<typeof setInterval> | null = null
 let activePath = DEFAULT_BOARD_PATH
 let watchHits = 0
 let lastBoardData: BoardData | null = null
-let lastNpuQuery: BoardNpuQueueQuery | null = null
-let lastNpuRequestedAt = 0
-let npuCache: { key: string; fetchedAtMs: number; snapshot: BoardNpuQueueSnapshot } | null = null
-let npuInFlight: Promise<BoardNpuQueueSnapshot> | null = null
+let primaryNpuCacheKey: string | null = null
+const npuCaches = new Map<string, { fetchedAtMs: number; snapshot: BoardNpuQueueSnapshot }>()
+const npuInFlightByKey = new Map<string, Promise<BoardNpuQueueSnapshot>>()
+const activeNpuSubscriptions = new Map<string, ActiveNpuSubscription>()
+
+function stopNpuPolling(): void {
+  if (npuPollTimer) {
+    clearInterval(npuPollTimer)
+    npuPollTimer = null
+  }
+}
 
 function closeWatcher(): void {
   if (debounceTimer) {
@@ -46,17 +64,11 @@ function closeWatcher(): void {
     activeWatcher.close()
     activeWatcher = null
   }
-  if (npuPollTimer) {
-    clearInterval(npuPollTimer)
-    npuPollTimer = null
-  }
-  npuCache = null
-  npuInFlight = null
-}
-
-type ExtendedHostApi = {
-  has(method: string): boolean
-  call(method: string, params?: Record<string, unknown>): Promise<unknown>
+  stopNpuPolling()
+  npuCaches.clear()
+  npuInFlightByKey.clear()
+  activeNpuSubscriptions.clear()
+  primaryNpuCacheKey = null
 }
 
 function asExtendedHost(host: OrcaWorkerApi['host']): ExtendedHostApi {
@@ -70,6 +82,13 @@ function detectHostCapabilities(orca: OrcaWorkerApi): BoardHostCapabilities {
     canOpenGroupMessage: Boolean(host.has('botGroups.openMessage')),
     canReadGroupMessages: Boolean(host.has('botGroups.readMessages'))
   }
+}
+
+function getPrimaryNpuSnapshot(): BoardNpuQueueSnapshot | null {
+  if (primaryNpuCacheKey) {
+    return npuCaches.get(primaryNpuCacheKey)?.snapshot ?? null
+  }
+  return null
 }
 
 async function readSnapshot(
@@ -86,7 +105,7 @@ async function readSnapshot(
       board: null,
       error: '尚未配置账本快照路径：点击右上角「切换」输入 *.serving-board.json 或 *.rsi-board.json 路径。',
       capabilities,
-      npuQueue: npuCache?.snapshot ?? null
+      npuQueue: getPrimaryNpuSnapshot()
     }
   }
   try {
@@ -102,7 +121,7 @@ async function readSnapshot(
       board,
       error: null,
       capabilities,
-      npuQueue: npuCache?.snapshot ?? null
+      npuQueue: getPrimaryNpuSnapshot()
     }
   } catch (err) {
     return {
@@ -113,82 +132,8 @@ async function readSnapshot(
       board: null,
       error: err instanceof Error ? err.message : String(err),
       capabilities,
-      npuQueue: npuCache?.snapshot ?? null
+      npuQueue: getPrimaryNpuSnapshot()
     }
-  }
-}
-
-export function formatMetricBrief(metric?: BoardMetricSlot | null): string {
-  if (!metric || !metric.name) {
-    return '指标待填'
-  }
-  const unit = metric.unit ? ` ${metric.unit}` : ''
-  const val =
-    typeof metric.value === 'number'
-      ? `${Number.isInteger(metric.value) ? metric.value : Number(metric.value.toFixed(2))}${unit}`
-      : '--'
-  if (
-    typeof metric.value === 'number' &&
-    typeof metric.baseline === 'number' &&
-    metric.baseline !== 0
-  ) {
-    const pct = ((metric.value - metric.baseline) / Math.abs(metric.baseline)) * 100
-    const sign = pct > 0 ? '+' : ''
-    return `${metric.name} ${val} (${sign}${pct.toFixed(1)}%)`
-  }
-  return `${metric.name} ${val}`
-}
-
-function formatStatusBar(snapshot: BoardSnapshotMessage): {
-  text: string
-  tone: 'neutral' | 'accent' | 'success' | 'warning' | 'danger'
-  tooltip: string
-} {
-  if (!snapshot.path) {
-    return {
-      text: 'RSI 看板 · 待配置',
-      tone: 'neutral',
-      tooltip: '打开右侧「RSI 看板」面板并设置 *.serving-board.json / *.rsi-board.json 路径'
-    }
-  }
-  if (!snapshot.ok || !snapshot.board) {
-    return {
-      text: 'RSI 看板 · 未加载',
-      tone: 'warning',
-      tooltip: `无法读取 ${snapshot.path}: ${snapshot.error ?? 'unknown error'}`
-    }
-  }
-  const ml = snapshot.board.mainline
-  const version = ml?.version?.trim() || '--'
-  const metric = formatMetricBrief(ml?.primaryMetric)
-  const rev = snapshot.board.revision ?? 0
-  const rawJob = snapshot.board.activeJob?.state?.trim() || 'idle'
-  const q = snapshot.npuQueue
-  let statusSuffix = getJobStateLabel(rawJob)
-  let tone: 'neutral' | 'accent' | 'success' | 'warning' | 'danger' =
-    rawJob === 'blocked' ? 'danger' : rawJob === 'running' ? 'accent' : 'neutral'
-  let queueTip = ''
-  if (q?.configured) {
-    if (q.ok) {
-      if (q.blockedCount > 0) {
-        statusSuffix = `阻塞 ${q.blockedCount}`
-        tone = 'danger'
-      } else if (q.activeCount > 0 || q.queuedCount > 0) {
-        statusSuffix = `NPU 活${q.activeCount}/排${q.queuedCount}`
-        if (q.activeJobs.some((j) => j.isOwnUser)) {
-          tone = 'accent'
-        }
-      }
-      const freeCards = q.cards.filter((c) => c.state === 'available').length
-      queueTip = `\nNPU 服务器(${q.sshTarget}): 空闲卡 ${freeCards}/${q.cards.length || '-'} · 运行 ${q.activeCount} · 排队 ${q.queuedCount}`
-    } else if (q.error) {
-      queueTip = `\nNPU 服务器(${q.sshTarget}): ${q.error}`
-    }
-  }
-  return {
-    text: `${version} · ${metric} · r${rev} (${statusSuffix})`.slice(0, 64),
-    tone,
-    tooltip: `路径: ${snapshot.path}\n更新时间: ${snapshot.loadedAt}\n监听触发次数: ${snapshot.watchHits}${queueTip}`
   }
 }
 
@@ -239,43 +184,43 @@ async function resolveConfiguredSshSetting(orca: OrcaWorkerApi): Promise<string 
 async function queryNpuQueue(
   orca: OrcaWorkerApi,
   query?: BoardNpuQueueQuery | null,
-  options?: { force?: boolean; broadcast?: boolean }
+  options?: { force?: boolean; broadcast?: boolean; fromPoller?: boolean }
 ): Promise<BoardNpuQueueSnapshot> {
-  const effectiveQuery = query ?? lastNpuQuery
-  if (query) {
-    lastNpuQuery = query
-  }
-  lastNpuRequestedAt = Date.now()
-
   const settingsTarget = await resolveConfiguredSshSetting(orca)
   const server: ResolvedNpuServer = await resolveNpuServer({
     board: lastBoardData,
     boardPath: activePath || null,
-    query: effectiveQuery,
+    query: query ?? null,
     settingsTarget
   })
 
   const cacheKey = `${server.sshTarget || ''}|${server.sshUser || ''}|${server.queueTool}`
   const now = Date.now()
-  if (
-    !options?.force &&
-    !effectiveQuery?.force &&
-    npuCache &&
-    npuCache.key === cacheKey &&
-    now - npuCache.fetchedAtMs < NPU_CACHE_TTL_MS
-  ) {
-    return npuCache.snapshot
+  if (!options?.fromPoller && server.configured) {
+    activeNpuSubscriptions.set(cacheKey, {
+      query: query ?? null,
+      lastUserActivityAt: now
+    })
+    if (!query?.sshTarget || !primaryNpuCacheKey) {
+      primaryNpuCacheKey = cacheKey
+    }
   }
 
-  if (npuInFlight) {
-    return npuInFlight
+  const cached = npuCaches.get(cacheKey)
+  if (!options?.force && !query?.force && cached && now - cached.fetchedAtMs < NPU_CACHE_TTL_MS) {
+    return cached.snapshot
+  }
+
+  const existingInFlight = npuInFlightByKey.get(cacheKey)
+  if (existingInFlight) {
+    return existingInFlight
   }
 
   const task = fetchNpuQueueSnapshot(server).then(async (snap) => {
-    npuCache = { key: cacheKey, fetchedAtMs: Date.now(), snapshot: snap }
+    npuCaches.set(cacheKey, { fetchedAtMs: Date.now(), snapshot: snap })
     if (options?.broadcast) {
       orca.panels.post('npu.queue.updated', snap)
-      if (lastBoardData && activePath) {
+      if (lastBoardData && activePath && cacheKey === primaryNpuCacheKey) {
         const boardSnap: BoardSnapshotMessage = {
           ok: true,
           path: activePath,
@@ -292,12 +237,12 @@ async function queryNpuQueue(
     return snap
   })
 
-  npuInFlight = task
+  npuInFlightByKey.set(cacheKey, task)
   try {
     return await task
   } finally {
-    if (npuInFlight === task) {
-      npuInFlight = null
+    if (npuInFlightByKey.get(cacheKey) === task) {
+      npuInFlightByKey.delete(cacheKey)
     }
   }
 }
@@ -359,13 +304,21 @@ function ensureNpuPolling(orca: OrcaWorkerApi): void {
     return
   }
   npuPollTimer = setInterval(() => {
-    if (Date.now() - lastNpuRequestedAt > NPU_POLL_IDLE_WINDOW_MS) {
-      return
+    const now = Date.now()
+    for (const [key, sub] of activeNpuSubscriptions.entries()) {
+      if (now - sub.lastUserActivityAt > NPU_POLL_IDLE_WINDOW_MS) {
+        activeNpuSubscriptions.delete(key)
+        continue
+      }
+      const cached = npuCaches.get(key)
+      if (cached && !cached.snapshot.ok && now - cached.fetchedAtMs < 60_000) {
+        continue
+      }
+      void queryNpuQueue(orca, sub.query, { force: true, broadcast: true, fromPoller: true })
     }
-    if (npuCache && !npuCache.snapshot.ok && Date.now() - npuCache.fetchedAtMs < 60_000) {
-      return
+    if (activeNpuSubscriptions.size === 0) {
+      stopNpuPolling()
     }
-    void queryNpuQueue(orca, lastNpuQuery, { force: true, broadcast: true })
   }, NPU_POLL_INTERVAL_MS)
   if (typeof npuPollTimer.unref === 'function') {
     npuPollTimer.unref()
@@ -391,18 +344,25 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
     if (nextPath) {
       await orca.settings.set('boardPath', nextPath)
     }
-    npuCache = null
+    npuCaches.clear()
+    primaryNpuCacheKey = null
     return refreshAndBroadcast(orca, 'panel.setPath')
   })
 
   orca.panels.handle('npu.queue.get', async (input?: BoardNpuQueueQuery) => {
-    ensureNpuPolling(orca)
-    return queryNpuQueue(orca, input ?? null, { force: Boolean(input?.force), broadcast: false })
+    const snap = await queryNpuQueue(orca, input ?? null, { force: Boolean(input?.force), broadcast: false })
+    if (snap.configured) {
+      ensureNpuPolling(orca)
+    }
+    return snap
   })
 
   orca.panels.handle('npu.queue.refresh', async (input?: BoardNpuQueueQuery) => {
-    ensureNpuPolling(orca)
-    return queryNpuQueue(orca, input ?? null, { force: true, broadcast: true })
+    const snap = await queryNpuQueue(orca, input ?? null, { force: true, broadcast: true })
+    if (snap.configured) {
+      ensureNpuPolling(orca)
+    }
+    return snap
   })
 
   orca.panels.handle('board.openGroupMessage', async (input?: BoardGroupRef): Promise<GroupActionResult> => {
@@ -458,7 +418,7 @@ export default async function activate(orca: OrcaWorkerApi): Promise<void> {
 
   orca.settings.onDidChange(({ key }) => {
     if (key === 'boardPath' || key === 'npuSshTarget') {
-      npuCache = null
+      npuCaches.clear()
       void refreshAndBroadcast(orca, 'settings.changed')
     }
   })

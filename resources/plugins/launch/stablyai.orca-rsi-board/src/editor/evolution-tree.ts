@@ -1,16 +1,9 @@
 // Mainline Config Evolution Tree (主线配置演化树) pure local SVG renderer.
 import { getRootCauseLabel, getStatusMeta } from '../labels'
-import type { BoardData, BoardMainlineHistoryEntry, BoardMetricSlot, BoardProposal } from '../protocol'
+import type { BoardData, BoardMainlineHistoryEntry, BoardMetricSlot } from '../protocol'
+import { computeBandLayouts, type BandItem, type BandLayout } from './evolution-tree-layout'
 
 const SVG_NS = 'http://www.w3.org/2000/svg'
-
-type BandLayout = {
-  version: BoardMainlineHistoryEntry
-  y: number
-  h: number
-  nodeY: number
-  propPositions: { prop: BoardProposal; y: number; midY: number }[]
-}
 
 function svgEl<K extends keyof SVGElementTagNameMap>(
   tag: K,
@@ -40,46 +33,6 @@ function truncateText(text: string, maxChars: number): string {
     return text
   }
   return `${text.slice(0, Math.max(1, maxChars - 1))}…`
-}
-
-function computeBandLayouts(
-  versions: BoardMainlineHistoryEntry[],
-  proposals: BoardProposal[],
-  bandHeaderH: number,
-  rowH: number,
-  rowGap: number,
-  bandPadB: number,
-  bandGap: number
-): { layouts: BandLayout[]; endY: number } {
-  const versionSet = new Set(versions.map((v) => v.version))
-  const fallbackVersion = versions[0].version
-  const grouped = new Map<string, BoardProposal[]>()
-  for (const v of versions) {
-    grouped.set(v.version, [])
-  }
-  for (const p of proposals) {
-    const parent =
-      p.parentMainlineVersion && versionSet.has(p.parentMainlineVersion)
-        ? p.parentMainlineVersion
-        : fallbackVersion
-    grouped.get(parent)?.push(p)
-  }
-
-  const layouts: BandLayout[] = []
-  let curY = 10
-  for (const v of versions) {
-    const list = grouped.get(v.version) ?? []
-    const contentH = list.length > 0 ? list.length * rowH + (list.length - 1) * rowGap : 22
-    const h = bandHeaderH + contentH + bandPadB
-    const nodeY = curY + 17
-    const propPositions = list.map((prop, idx) => {
-      const py = curY + bandHeaderH + idx * (rowH + rowGap)
-      return { prop, y: py, midY: py + rowH / 2 }
-    })
-    layouts.push({ version: v, y: curY, h, nodeY, propPositions })
-    curY += h + bandGap
-  }
-  return { layouts, endY: curY }
 }
 
 function renderBandHeader(
@@ -161,7 +114,7 @@ function renderProposalRow(
   svg: SVGSVGElement,
   params: {
     board: BoardData
-    prop: BoardProposal
+    item: BandItem
     y: number
     midY: number
     nodeY: number
@@ -173,7 +126,8 @@ function renderProposalRow(
     onSelectProposal?: (id: string) => void
   }
 ): void {
-  const { board, prop, y, midY, nodeY, spineX, rowStartX, rowW, rowH } = params
+  const { board, item, y, midY, nodeY, spineX, rowStartX, rowW, rowH } = params
+  const { prop, isRetestAttempt, retestLabel } = item
   const st = getStatusMeta(prop.status, board)
   const isSelected = params.selectedProposalId === prop.id
 
@@ -182,8 +136,8 @@ function renderProposalRow(
       d: `M ${spineX} ${nodeY + 6} L ${spineX} ${midY - 6} Q ${spineX} ${midY} ${spineX + 8} ${midY} L ${rowStartX} ${midY}`,
       fill: 'none',
       stroke: st.color,
-      'stroke-width': prop.status === 'adopted' ? 1.8 : 1.3,
-      ...(st.dashed ? { 'stroke-dasharray': '3,3' } : {}),
+      'stroke-width': !isRetestAttempt && prop.status === 'adopted' ? 1.8 : 1.3,
+      ...(st.dashed || isRetestAttempt ? { 'stroke-dasharray': '3,3' } : {}),
       'stroke-opacity': 0.85
     })
   )
@@ -194,7 +148,7 @@ function renderProposalRow(
     svgEl(
       'title',
       {},
-      `${prop.id} [${st.label}] ${prop.title}${rcText ? ` · 根因：${rcText}` : ''}${prop.rationale ? `\n${prop.rationale}` : ''}`
+      `${prop.id} [${st.label}]${retestLabel ? ` ${retestLabel}` : ''} ${prop.title}${rcText ? ` · 根因：${rcText}` : ''}${prop.rationale ? `\n${prop.rationale}` : ''}`
     )
   )
   g.append(
@@ -207,7 +161,7 @@ function renderProposalRow(
       fill: isSelected ? 'rgba(106,169,255,0.16)' : `${st.color}14`,
       stroke: isSelected ? '#6aa9ff' : st.color,
       'stroke-width': isSelected ? 1.6 : 1,
-      ...(st.dashed && !isSelected ? { 'stroke-dasharray': '4,3' } : {})
+      ...((st.dashed || isRetestAttempt) && !isSelected ? { 'stroke-dasharray': '4,3' } : {})
     }),
     svgEl(
       'text',
@@ -224,7 +178,9 @@ function renderProposalRow(
   )
 
   let rightBadge = st.label
-  if (prop.status === 'adopted' && prop.adoptedVersion) {
+  if (isRetestAttempt) {
+    rightBadge = prop.rootCause ? `重测 · ${getRootCauseLabel(prop.rootCause, board)}` : `重测 · ${st.label}`
+  } else if (prop.status === 'adopted' && prop.adoptedVersion) {
     rightBadge = `→ ${prop.adoptedVersion}`
   } else if (prop.status === 'dormant' && prop.unlockCandidate) {
     rightBadge = '★ 可重测'
@@ -232,7 +188,8 @@ function renderProposalRow(
     rightBadge = getRootCauseLabel(prop.rootCause, board)
   }
 
-  const badgeReserve = Math.min(130, rightBadge.length * 10 + 18)
+  const displayTitle = isRetestAttempt && retestLabel ? `${retestLabel} · ${prop.title || ''}` : prop.title || ''
+  const badgeReserve = Math.min(148, rightBadge.length * 9.5 + 18)
   const titleAvailPx = Math.max(60, rowW - 56 - badgeReserve)
   const maxChars = Math.max(8, Math.floor(titleAvailPx / 10.5))
   g.append(
@@ -244,7 +201,7 @@ function renderProposalRow(
         fill: 'var(--orca-foreground, #e6e8ec)',
         'font-size': 11
       },
-      truncateText(prop.title || '', maxChars)
+      truncateText(displayTitle, maxChars)
     ),
     svgEl(
       'text',
@@ -280,8 +237,8 @@ function renderUnlockArrows(
   const railBaseX = bandX + bandW + 10
   let unlockIdx = 0
   for (const bLayout of layouts) {
-    for (const item of bLayout.propPositions) {
-      if (item.prop.status !== 'dormant' || !item.prop.unlockCandidate) {
+    for (const pos of bLayout.propPositions) {
+      if (pos.item.isRetestAttempt || pos.item.prop.status !== 'dormant' || !pos.item.prop.unlockCandidate) {
         continue
       }
       const railX = railBaseX + unlockIdx * 10
@@ -289,7 +246,7 @@ function renderUnlockArrows(
       const endX = bandX + bandW + 2
       svg.append(
         svgEl('path', {
-          d: `M ${startX} ${item.midY} L ${railX} ${item.midY} L ${railX} ${latestNodeY} L ${endX} ${latestNodeY}`,
+          d: `M ${startX} ${pos.midY} L ${railX} ${pos.midY} L ${railX} ${latestNodeY} L ${endX} ${latestNodeY}`,
           fill: 'none',
           stroke: '#fbbf24',
           'stroke-width': 1.5,
@@ -300,12 +257,12 @@ function renderUnlockArrows(
           'text',
           {
             x: railX + 4,
-            y: (item.midY + latestNodeY) / 2,
+            y: (pos.midY + latestNodeY) / 2,
             fill: '#fbbf24',
             'font-size': 9.5,
             'font-weight': 600
           },
-          `★ 可重测 ${item.prop.id}`
+          `★ 可重测 ${pos.item.prop.id}`
         )
       )
       unlockIdx += 1
@@ -354,7 +311,7 @@ export function buildEvolutionTreeSvg(
   const rowH = 28
   const rowGap = 7
 
-  const { layouts, endY } = computeBandLayouts(versions, proposals, 34, rowH, rowGap, 12, 12)
+  const { layouts, endY } = computeBandLayouts(board, versions, proposals, 34, rowH, rowGap, 12, 12)
   const totalHeight = Math.max(120, endY + 34)
   const svg = svgEl('svg', {
     viewBox: `0 0 ${width} ${totalHeight}`,
@@ -392,13 +349,14 @@ export function buildEvolutionTreeSvg(
     )
   }
 
-  if (layouts.length > 1) {
+  const lastLayout = layouts.at(-1)
+  if (layouts.length > 1 && lastLayout) {
     svg.append(
       svgEl('line', {
         x1: spineX,
         y1: layouts[0].nodeY,
         x2: spineX,
-        y2: layouts.at(-1).nodeY,
+        y2: lastLayout.nodeY,
         stroke: '#6aa9ff',
         'stroke-width': 2.2
       })
@@ -417,12 +375,12 @@ export function buildEvolutionTreeSvg(
       )
       return
     }
-    for (const item of bLayout.propPositions) {
+    for (const pos of bLayout.propPositions) {
       renderProposalRow(svg, {
         board,
-        prop: item.prop,
-        y: item.y,
-        midY: item.midY,
+        item: pos.item,
+        y: pos.y,
+        midY: pos.midY,
         nodeY: bLayout.nodeY,
         spineX,
         rowStartX,
@@ -434,8 +392,8 @@ export function buildEvolutionTreeSvg(
     }
   })
 
-  if (hasUnlockArrows && layouts.length > 0) {
-    renderUnlockArrows(svg, layouts, layouts.at(-1).nodeY, bandX, bandW, rowStartX, rowW)
+  if (hasUnlockArrows && lastLayout) {
+    renderUnlockArrows(svg, layouts, lastLayout.nodeY, bandX, bandW, rowStartX, rowW)
   }
 
   const legendY = endY + 12
