@@ -1,6 +1,8 @@
-import { mkdtemp, rm } from 'node:fs/promises'
+import { execFile } from 'node:child_process'
+import { mkdtemp, readdir, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
+import { promisify } from 'node:util'
 import { describe, expect, it } from 'vitest'
 import { pluginHostVersion } from '#shared/plugins/installation/plugin-host-version'
 import { inspectPluginInstallTree } from '../installation/plugin-install-staging'
@@ -8,6 +10,7 @@ import { bootstrapBundledPlugins, isBundledPluginKey } from './plugin-bundled-bo
 
 const LAUNCH_ROOT = resolve(process.cwd(), 'resources/plugins/launch')
 const RSI_BOARD_KEY = 'stablyai.orca-rsi-board'
+const execFileAsync = promisify(execFile)
 
 describe('bundled RSI optimization board plugin', () => {
   it('registers stablyai.orca-rsi-board in bundled-plugins.json with valid manifest and matching hash', async () => {
@@ -60,5 +63,26 @@ describe('bundled RSI optimization board plugin', () => {
     } finally {
       await rm(userDataPath, { recursive: true, force: true })
     }
+  })
+
+  it('passes all bundled RSI board plugin unit tests via orca-test-register', async () => {
+    const testsDir = resolve(process.cwd(), 'tests/rsi-board-plugin')
+    const registerPath = resolve(
+      process.cwd(),
+      'resources/plugins/declarative/orca-test-register.mjs'
+    )
+    const testFiles = (await readdir(testsDir))
+      .filter((name) => name.endsWith('.test.ts'))
+      .sort()
+      .map((name) => join(testsDir, name))
+    expect(testFiles.length).toBeGreaterThanOrEqual(6)
+
+    const { stdout, stderr } = await execFileAsync(
+      process.execPath,
+      ['--import', registerPath, '--test', '--test-reporter=tap', ...testFiles],
+      { cwd: join(LAUNCH_ROOT, RSI_BOARD_KEY), timeout: 30_000 }
+    )
+    expect(`${stdout}\n${stderr}`).toMatch(/# fail 0/)
+    expect(`${stdout}\n${stderr}`).toMatch(/# pass 21/)
   })
 })
