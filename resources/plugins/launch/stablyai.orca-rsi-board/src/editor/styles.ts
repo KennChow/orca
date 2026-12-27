@@ -118,6 +118,7 @@ export const BOARD_EDITOR_CSS = `
     font-size: 11px;
   }
   .k { font-size: 11px; color: var(--orca-muted-foreground, #8b93a1); margin-bottom: 4px; font-weight: 600; }
+  .nowrap { white-space: nowrap; }
   .v { font-size: 16px; font-weight: 700; font-family: var(--orca-font-mono, ui-monospace, monospace); }
   .sub { font-size: 11px; color: var(--orca-muted-foreground, #8b93a1); margin-top: 4px; font-family: var(--orca-font-mono, ui-monospace, monospace); }
   .cmp-grid {

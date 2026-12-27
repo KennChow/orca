@@ -187,6 +187,8 @@ export type BoardExperiment = {
   accuracyPassed?: boolean
   accuracyDetail?: BoardAccuracyDetail | null
   guardResults?: BoardGuardResult[]
+  extraRankingConstraintsPassed?: boolean
+  rankingRejectionReasons?: string[]
   cardVersion?: number
   ruleVersion?: number
   staleContract?: boolean
