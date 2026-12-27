@@ -12,17 +12,17 @@
   - 支持多服务器独立缓存与并发隔离；用户停止操作超过 10 分钟后自动停止后台轮询；输出格式无法识别时明确报错，不会误报空闲。
 - **本地纯 SVG 渲染**：看板图表全部采用纯本地 SVG 渲染，不向外部网站发起 HTTP 请求，不使用 `eval`。
 
-## 宿主版本兼容说明
+## 宿主与单源维护说明
 
-- **Orca Fork（Host API 1.11+，内置 `stablyai.orca-rsi-board`）**：声明 `bot-groups:read` 能力，支持从提案与时间线直接跳转对应群聊消息。
-- **官方原版 Orca 1.4.323（独立安装）**：未开放 `bot-groups:read` 权限，独立插件不声明该权限，启动时自动探测宿主能力并降级隐藏或提示群消息跳转功能，其余看板、实验卡与 NPU 队列功能均正常可用。
+本目录（`resources/plugins/launch/stablyai.orca-rsi-board/`）是 RSI 调优看板插件的**唯一源码维护位置**，随 Orca Fork 内置发布：
 
-## 双插件同源维护
-
-独立插件目录（`orca-serving-team/plugin/`）是共享源码的唯一维护源。修改源码后运行：
+- **Orca Fork（Host API 1.11+）**：声明 `settings:own` 与 `bot-groups:read` 能力，完整支持从提案与时间线直接跳转对应群聊消息；若在无 `botGroups` 能力的宿环境中运行，也会自动探测能力并优雅降级。
+- **修改源码后的校验与哈希更新**：
 
 ```bash
-node scripts/sync-fork-plugin.mjs
-```
+# 1. 更新 bundled-plugins.json 中的 contentHash
+node config/scripts/plugin-build/update-bundled-rsi-board-hash.mjs
 
-即可同步到 Orca Fork 内置插件目录并重算 `bundled-plugins.json` 校验哈希；使用 `--check` 参数可校验是否存在漂移。
+# 2. 运行内置安装检查与全部 21 项插件单元测试（tests/rsi-board-plugin/）
+pnpm vitest run src/main/plugins/bootstrap/plugin-bundled-rsi-board.test.ts
+```
