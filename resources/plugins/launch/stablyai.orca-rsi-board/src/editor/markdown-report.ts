@@ -67,13 +67,22 @@ export function buildBoardMarkdownReport(board: BoardData, trackName = 'main'): 
   const pm = board.mainline?.primaryMetric
   const lines: string[] = []
   const cardId = board.scenario?.experimentCard?.id
+  const cardVer = board.scenario?.experimentCard?.cardVersion
+  const ruleVer = board.scenario?.ruleVersion
+  const verMeta = [
+    typeof cardVer === 'number' ? `卡 v${cardVer}` : null,
+    typeof ruleVer === 'number' ? `规则 r${ruleVer}` : null
+  ]
+    .filter(Boolean)
+    .join(' / ')
 
   lines.push(`# ${board.project || '调优实验摘要'}`, '')
   lines.push(
-    `- **实验与轨道**：${cardId ? `${cardId} · ` : ''}轨道 \`${trackName}\` · rev=${board.revision ?? 0} · 最近业务更新 ${analytics.lastBusinessAt || '--'}${analytics.lastAuditAt ? ` · 最近巡检 ${analytics.lastAuditAt}` : ''}`
+    `- **实验与轨道**：${cardId ? `${cardId} · ` : ''}轨道 \`${trackName}\`${verMeta ? ` · ${verMeta}` : ''} · rev=${board.revision ?? 0} · 最近业务更新 ${analytics.lastBusinessAt || '--'}${analytics.lastAuditAt ? ` · 最近巡检 ${analytics.lastAuditAt}` : ''}`
   )
   if (board.scenario?.hardware) {
-    lines.push(`- **运行环境**：${board.scenario.hardware}`)
+    const fw = board.scenario.envProfile?.framework
+    lines.push(`- **运行环境**：${board.scenario.hardware}${fw ? ` · 框架 ${fw}` : ''}`)
   }
   if (board.scenario?.objective) {
     lines.push(`- **实验目标**：${board.scenario.objective}`)

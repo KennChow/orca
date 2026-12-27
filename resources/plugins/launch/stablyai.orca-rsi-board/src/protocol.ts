@@ -70,6 +70,7 @@ export type BoardTrackState = {
   version?: string
   commitSha?: string | null
   configurationSha256?: string | null
+  baselineInvalidated?: boolean
   primaryMetric?: BoardMetricSlot | null
   secondaryMetrics?: BoardMetricSlot[]
   history?: BoardMainlineHistoryEntry[]
@@ -163,6 +164,8 @@ export type BoardAccuracyDetail = {
   suite?: string
   file?: string
   datasetSha256?: string | null
+  sampleIdsSha256?: string | null
+  jobBindingStatus?: string | null
   samplesCount?: number | null
   correctCount?: number | null
   errorCount?: number | null
@@ -237,6 +240,15 @@ export type BoardTimelineItem = {
   at: string
 }
 
+export type BoardEnvProfile = {
+  env?: string | null
+  hardware?: string | null
+  framework?: string | null
+  queueTool?: string | null
+  containerName?: string | null
+  devices?: number | null
+}
+
 export type BoardEnvServer = {
   sshTarget?: string | null
   sshUser?: string | null
@@ -264,7 +276,9 @@ export type BoardData = {
     packConfig?: BoardPackConfigMeta | null
     objective?: string
     hardware?: string
+    envProfile?: BoardEnvProfile | null
     envServer?: BoardEnvServer | null
+    devices?: number | null
     workload?: Record<string, unknown>
     spec?: Record<string, unknown>
     constraints?: string[]
@@ -392,7 +406,8 @@ export type GroupActionResult = {
 }
 
 declare module 'orca' {
-  type PluginRequests = {
+  // oxlint-disable-next-line typescript/consistent-type-definitions -- declaration merging into module 'orca' requires an interface
+  interface PluginRequests {
     'board.get': { input: undefined; output: BoardSnapshotMessage }
     'board.refresh': { input: undefined; output: BoardSnapshotMessage }
     'board.setPath': { input: { path?: string } | undefined; output: BoardSnapshotMessage }
@@ -404,7 +419,8 @@ declare module 'orca' {
     'npu.queue.get': { input: BoardNpuQueueQuery | undefined; output: BoardNpuQueueSnapshot }
     'npu.queue.refresh': { input: BoardNpuQueueQuery | undefined; output: BoardNpuQueueSnapshot }
   }
-  type PluginPanelEvents = {
+  // oxlint-disable-next-line typescript/consistent-type-definitions -- declaration merging into module 'orca' requires an interface
+  interface PluginPanelEvents {
     'board.updated': BoardSnapshotMessage
     'npu.queue.updated': BoardNpuQueueSnapshot
   }

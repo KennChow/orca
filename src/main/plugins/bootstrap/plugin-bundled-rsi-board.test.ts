@@ -82,7 +82,20 @@ describe('bundled RSI optimization board plugin', () => {
       ['--import', registerPath, '--test', '--test-reporter=tap', ...testFiles],
       { cwd: join(LAUNCH_ROOT, RSI_BOARD_KEY), timeout: 30_000 }
     )
-    expect(`${stdout}\n${stderr}`).toMatch(/# fail 0/)
-    expect(`${stdout}\n${stderr}`).toMatch(/# pass 21/)
+    const tapOutput = `${stdout}\n${stderr}`
+    const readTapCount = (label: string): number => {
+      const m = tapOutput.match(new RegExp(`^# ${label} (\\d+)$`, 'm'))
+      return m ? Number.parseInt(m[1], 10) : -1
+    }
+    const totalTests = readTapCount('tests')
+    const passedTests = readTapCount('pass')
+    const failedTests = readTapCount('fail')
+    const cancelledTests = readTapCount('cancelled')
+    const skippedTests = readTapCount('skipped')
+    expect(totalTests).toBeGreaterThanOrEqual(testFiles.length)
+    expect(failedTests).toBe(0)
+    expect(cancelledTests).toBe(0)
+    expect(skippedTests).toBe(0)
+    expect(passedTests).toBe(totalTests)
   })
 })
