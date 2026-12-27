@@ -27,12 +27,7 @@ function asJumpRes(v: unknown): { ok: boolean; error?: string; data?: { opened?:
 test('loads generic metric slots from board snapshot and broadcasts on refresh', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'serving-board-worker-'))
   const boardFile = join(dir, 'demo.serving-board.json')
-  let worker: {
-    request: (name: string, input?: unknown) => Promise<unknown>
-    posts: { event: string }[]
-    refusals: unknown[]
-    deactivate: () => Promise<void>
-  } | null = null
+  let worker: { deactivate: () => Promise<void> } | null = null
   try {
     await writeFile(
       boardFile,
@@ -60,9 +55,10 @@ test('loads generic metric slots from board snapshot and broadcasts on refresh',
       settings: { boardPath: boardFile },
       results: { 'statusBar.update': { ok: true } }
     })
-    worker = await mountWorker(main, { host })
+    const activeWorker = await mountWorker(main, { host })
+    worker = activeWorker
 
-    const snap = asSnapshot(await worker.request('board.get'))
+    const snap = asSnapshot(await activeWorker.request('board.get'))
     assert.equal(snap.ok, true)
     assert.equal(snap.board?.revision, 3)
     assert.equal(snap.board?.mainline?.primaryMetric?.name, 'Throughput')
@@ -77,11 +73,11 @@ test('loads generic metric slots from board snapshot and broadcasts on refresh',
       /Throughput 1420 tok\/s \(\+42\.0%\)/
     )
 
-    const refreshed = asSnapshot(await worker.request('board.refresh'))
+    const refreshed = asSnapshot(await activeWorker.request('board.refresh'))
     assert.equal(refreshed.ok, true)
-    assert.equal(worker.posts.length, 1)
-    assert.equal(worker.posts[0].event, 'board.updated')
-    assert.deepEqual(worker.refusals, [])
+    assert.equal(activeWorker.posts.length, 1)
+    assert.equal(activeWorker.posts[0].event, 'board.updated')
+    assert.deepEqual(activeWorker.refusals, [])
   } finally {
     if (worker) {
       await worker.deactivate()
@@ -123,10 +119,7 @@ test('isolates concurrent npu.queue.get queries across distinct SSH servers', as
 test('degrades gracefully on stock Orca and forwards botGroups.openMessage on Fork host', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'serving-board-jump-'))
   const boardFile = join(dir, 'demo.serving-board.json')
-  let stockWorker: {
-    request: (name: string, input?: unknown) => Promise<unknown>
-    deactivate: () => Promise<void>
-  } | null = null
+  let stockWorker: { deactivate: () => Promise<void> } | null = null
   try {
     await writeFile(boardFile, JSON.stringify({ project: 'Jump Test', revision: 1 }), 'utf8')
 
@@ -134,15 +127,16 @@ test('degrades gracefully on stock Orca and forwards botGroups.openMessage on Fo
       settings: { boardPath: boardFile },
       results: { 'statusBar.update': { ok: true } }
     })
-    stockWorker = await mountWorker(main, { host: stockHost })
-    const stockSnap = asSnapshot(await stockWorker.request('board.get'))
+    const activeStock = await mountWorker(main, { host: stockHost })
+    stockWorker = activeStock
+    const stockSnap = asSnapshot(await activeStock.request('board.get'))
     assert.equal(stockSnap.capabilities?.canOpenGroupMessage, false)
     const stockJump = asJumpRes(
-      await stockWorker.request('board.openGroupMessage', { groupId: 'grp-1', messageId: 'msg-1' })
+      await activeStock.request('board.openGroupMessage', { groupId: 'grp-1', messageId: 'msg-1' })
     )
     assert.equal(stockJump.ok, false)
     assert.match(stockJump.error ?? '', /botGroups\.openMessage/)
-    await stockWorker.deactivate()
+    await activeStock.deactivate()
     stockWorker = null
 
     const handlers = new Map<string, (input?: unknown) => Promise<unknown>>()

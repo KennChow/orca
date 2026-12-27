@@ -29,7 +29,7 @@ export function shouldEmitWorkload(card: ExperimentCardDraft): boolean {
 function validateWorkloadAndPack(card: ExperimentCardDraft, packId: string, isServing: boolean, errors: string[]): void {
   if (isServing || shouldEmitWorkload(card)) {
     const wl = card.workload
-    const fields: (keyof ExperimentCardDraft['workload'])[] = [
+    const fields: ('input_tokens' | 'output_tokens' | 'concurrency' | 'requests' | 'warmups')[] = [
       'input_tokens',
       'output_tokens',
       'concurrency',

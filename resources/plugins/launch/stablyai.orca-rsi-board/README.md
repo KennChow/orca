@@ -23,6 +23,9 @@
 # 1. 更新 bundled-plugins.json 中的 contentHash
 node config/scripts/plugin-build/update-bundled-rsi-board-hash.mjs
 
-# 2. 运行内置安装检查与全部 21 项插件单元测试（tests/rsi-board-plugin/）
-pnpm vitest run src/main/plugins/bootstrap/plugin-bundled-rsi-board.test.ts
+# 2. 运行内置安装检查与全部插件单元测试（tests/rsi-board-plugin/）
+pnpm test src/main/plugins/bootstrap/plugin-bundled-rsi-board.test.ts --maxWorkers=2
+
+# 3. 运行覆盖 tests/ 的类型检查
+node config/scripts/typecheck/e2e-admission/run-e2e-typecheck.mjs
 ```

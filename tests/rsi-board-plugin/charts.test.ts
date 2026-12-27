@@ -232,7 +232,9 @@ test('buildMetricChartSvg adapts dynamically to higher_is_better and lower_is_be
     const v1Node = texts.find((n) => n.textContent.startsWith('V1 '))
     const e4Node = texts.find((n) => n.textContent.startsWith('E-004('))
     const e5Node = texts.find((n) => n.textContent.startsWith('E-005('))
-    assert.ok(v1Node && e4Node && e5Node)
+    if (!v1Node || !e4Node || !e5Node) {
+      assert.fail('expected V1, E-004, and E-005 text nodes in metric chart')
+    }
     assert.ok(Number(e4Node.attrs.x) > Number(v1Node.attrs.x), 'E-004 must be to the right of V1')
     assert.ok(
       Number(e5Node.attrs.x) > Number(e4Node.attrs.x),

@@ -695,7 +695,7 @@ describe('board analytics & markdown exporter', () => {
 
   it('aligns board & export with ledger on extra ranking rejection, missing guard metric, and revoked last guard', () => {
     const mkBoard = (
-      guards: BoardData['scenario'] extends { guards?: infer G } ? G : never,
+      guards: NonNullable<BoardData['scenario']>['guards'],
       expPatch: Record<string, unknown>
     ): BoardData => ({
       scenario: { guards },
@@ -777,5 +777,28 @@ describe('board analytics & markdown exporter', () => {
     assert.equal(revA.qualification.rankingQualified, true)
     assert.equal(revA.qualification.targetMet, true)
     assert.equal(revA.qualification.guardViolationText, null)
+  })
+
+  it('exports updated hardware, device count, framework, and card/rule versions consistently in Markdown', () => {
+    const board: BoardData = {
+      project: 'Env Update Export',
+      revision: 9,
+      scenario: {
+        hardware: 'SIMULATED-B × 2（环境档案：lab-r7）',
+        envProfile: {
+          env: 'lab-r7',
+          hardware: 'SIMULATED-B',
+          framework: 'SIMULATED-2',
+          devices: 2
+        },
+        devices: 2,
+        ruleVersion: 2,
+        experimentCard: { id: 'demo-exp', cardVersion: 2, env: 'lab-r7' }
+      },
+      mainline: { version: 'V0', primaryMetric: { name: '吞吐', unit: 'tok/s', value: null } }
+    }
+    const md = buildBoardMarkdownReport(board)
+    assert.match(md, /卡 v2 \/ 规则 r2/)
+    assert.match(md, /运行环境\*\*：SIMULATED-B × 2（环境档案：lab-r7） · 框架 SIMULATED-2/)
   })
 })
