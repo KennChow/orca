@@ -36,9 +36,10 @@ function renderKpiStrip(board: BoardData, analytics: BoardAnalytics): HTMLElemen
   const pm = ml.primaryMetric ?? null
   const proposals = board.proposals ?? []
   const kpis = el('div', 'kpi-grid')
-  const addKpi = (title: string, value: string, sub: string) => {
+  const addKpi = (title: string, value: string | HTMLElement, sub: string) => {
     const c = el('div', 'card')
-    c.append(el('div', 'k', title), el('div', 'v', value), el('div', 'sub', sub))
+    const valEl = typeof value === 'string' ? el('div', 'v', value) : value
+    c.append(el('div', 'k', title), valEl, el('div', 'sub', sub))
     kpis.append(c)
   }
 
@@ -54,9 +55,15 @@ function renderKpiStrip(board: BoardData, analytics: BoardAnalytics): HTMLElemen
       ? `较 V0 ${analytics.deltaVsBaselinePct > 0 ? '+' : ''}${analytics.deltaVsBaselinePct}%`
       : '基线待确认'
   const gapText = analytics.qualification.targetStatusText ? ` · ${analytics.qualification.targetStatusText}` : ''
+  const mainlineValEl = el('div', 'v')
+  if (pm?.name) {
+    mainlineValEl.append(`${ml.version ?? '--'} · `, el('span', 'nowrap', fmtVal(pm.value, pm.unit)))
+  } else {
+    mainlineValEl.textContent = `${ml.version ?? '--'} · 主指标待填`
+  }
   addKpi(
     '当前主线',
-    pm?.name ? `${ml.version ?? '--'} · ${fmtVal(pm.value, pm.unit)}` : `${ml.version ?? '--'} · 主指标待填`,
+    mainlineValEl,
     pm?.name ? `${deltaText}${gapText}` : '等待初始化主指标'
   )
 
@@ -66,11 +73,11 @@ function renderKpiStrip(board: BoardData, analytics: BoardAnalytics): HTMLElemen
   const active = proposals.length - adopted - dormant - rejected
   const unlockSuffix =
     analytics.unlockCandidateIds.length > 0 ? ` · ★可重测 ${analytics.unlockCandidateIds.length}` : ''
-  const isPostResetEmpty = !analytics.qualification.hasValidMainline && analytics.historicalExperiments > 0
-  if (isPostResetEmpty) {
+  const hasHistorical = analytics.historicalExperiments > 0
+  if (hasHistorical) {
     addKpi(
       `提案 ${proposals.length}`,
-      `当期采纳 0`,
+      `当期升级 ${analytics.adoptedVersionCount} · 累计采纳 ${adopted}`,
       `历史累计：采纳 ${adopted} / 挂起 ${dormant} / 拒绝 ${rejected} / 进行中 ${active}${unlockSuffix}`
     )
   } else {
@@ -86,7 +93,6 @@ function renderKpiStrip(board: BoardData, analytics: BoardAnalytics): HTMLElemen
     analytics.npuMeasuredJobCount > 0 && analytics.npuMeasuredJobCount < analytics.totalExperiments
       ? ` · ${analytics.npuMeasuredJobCount}/${analytics.totalExperiments} 作业含时长`
       : ''
-  const hasHistorical = analytics.historicalExperiments > 0
   const histNpuNote =
     hasHistorical && (analytics.npuRunMs > 0 || analytics.npuQueueMs > 0)
       ? ` · 历史累计 运行 ${analytics.npuRunText} / 排队 ${analytics.npuQueueText}`

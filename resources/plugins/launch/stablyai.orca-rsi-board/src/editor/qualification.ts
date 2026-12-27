@@ -33,18 +33,24 @@ function findGuardViolation(board: BoardData, headExp: BoardExperiment | null): 
   if (!headExp) {
     return { violation: null, evaluatedLive: false }
   }
-  const guards = Array.isArray(board.scenario?.guards) ? board.scenario.guards : []
-  if (guards.length > 0 && headExp.recomputedMetrics) {
+  const hasExplicitGuards = Array.isArray(board.scenario?.guards)
+  if (hasExplicitGuards) {
+    const guards = board.scenario!.guards!
+    if (guards.length === 0) {
+      // Explicit empty guards list means all previous guards were revoked — never resurface stale guardResults
+      return { violation: null, evaluatedLive: true }
+    }
+    const metrics = headExp.recomputedMetrics ?? null
     for (const g of guards) {
       const key = g.key || g.metric
       if (!key) {
         continue
       }
-      const val = headExp.recomputedMetrics[key]
-      if (typeof val !== 'number') {
-        continue
-      }
       const label = g.name || key
+      const val = metrics ? metrics[key] : undefined
+      if (typeof val !== 'number' || !Number.isFinite(val)) {
+        return { violation: `缺少必检护栏指标 ${label}，暂不能判定达标`, evaluatedLive: true }
+      }
       if (typeof g.max === 'number' && val > g.max) {
         return { violation: `${label} ${fmtNum(val, g.unit)}，超过 ${fmtNum(g.max, g.unit)} 上限`, evaluatedLive: true }
       }
@@ -52,13 +58,15 @@ function findGuardViolation(board: BoardData, headExp: BoardExperiment | null): 
         return { violation: `${label} ${fmtNum(val, g.unit)}，低于 ${fmtNum(g.min, g.unit)} 下限`, evaluatedLive: true }
       }
     }
-    // Current scenario guards exist and all passed — NEVER resurface stale historical guardResults!
     return { violation: null, evaluatedLive: true }
   }
   const failedRecorded = (headExp.guardResults ?? []).find((gr) => !gr.passed)
   if (failedRecorded) {
     const label = failedRecorded.name || failedRecorded.metric
     const valStr = typeof failedRecorded.value === 'number' ? fmtNum(failedRecorded.value) : '--'
+    if (failedRecorded.value === null) {
+      return { violation: `缺少必检护栏指标 ${label}，暂不能判定达标`, evaluatedLive: false }
+    }
     if (typeof failedRecorded.max === 'number') {
       return { violation: `${label} ${valStr}，超过 ${fmtNum(failedRecorded.max)} 上限`, evaluatedLive: false }
     }
@@ -68,6 +76,33 @@ function findGuardViolation(board: BoardData, headExp: BoardExperiment | null): 
     return { violation: `${label} 未满足约束`, evaluatedLive: false }
   }
   return { violation: null, evaluatedLive: false }
+}
+
+function findExtraRankingViolation(
+  headExp: BoardExperiment | null,
+  guardEvaluatedLive: boolean,
+  accEvaluatedLive: boolean
+): string | null {
+  if (!headExp) {
+    return null
+  }
+  if (headExp.extraRankingConstraintsPassed === false) {
+    return '额外排名约束未通过'
+  }
+  if (headExp.verdicts?.ranking_qualified === false) {
+    const hadRecordedGuardFail = (headExp.guardResults ?? []).some((gr) => !gr.passed)
+    const hadRecordedAccFail = headExp.accuracyPassed === false
+    if (!hadRecordedGuardFail && !hadRecordedAccFail) {
+      return '额外排名约束未通过'
+    }
+    if (hadRecordedGuardFail && !guardEvaluatedLive) {
+      return '排名护栏约束未通过'
+    }
+    if (hadRecordedAccFail && !accEvaluatedLive) {
+      return '精度约束未通过'
+    }
+  }
+  return null
 }
 
 function findAccuracyViolation(board: BoardData, headExp: BoardExperiment | null): {
@@ -184,13 +219,9 @@ export function evaluateMainlineQualification(
   }
   const guardCheck = findGuardViolation(board, headExp)
   const accCheck = findAccuracyViolation(board, headExp)
-  const guardViolationText = guardCheck.violation ?? accCheck.violation
-  const liveEvaluated = guardCheck.evaluatedLive || accCheck.evaluatedLive
-  const rankingQualified = guardViolationText
-    ? false
-    : liveEvaluated
-      ? accCheck.evaluatedLive || headExp?.accuracyPassed !== false
-      : headExp?.verdicts?.ranking_qualified !== false
+  const extraViolation = findExtraRankingViolation(headExp, guardCheck.evaluatedLive, accCheck.evaluatedLive)
+  const guardViolationText = guardCheck.violation ?? accCheck.violation ?? extraViolation
+  const rankingQualified = !guardViolationText
   const targetMet = Boolean(rankingQualified && metricReachedTarget)
   const targetStatusText = formatTargetStatusText(
     pm,
