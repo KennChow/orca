@@ -7,6 +7,8 @@
   "include": [
     "../tests/**/*.ts",
     "../tests/**/*.tsx",
+    "../resources/plugins/types/*.d.ts",
+    "../resources/plugins/declarative/orca.d.ts",
     "../src/renderer/src/env.d.ts",
     "../src/renderer/src/lib/editor/monaco/monaco-internal-module-types.ts",
     "../src/types/**/*"
